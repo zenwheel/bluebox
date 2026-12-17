@@ -829,6 +829,8 @@ void iconservices_reset(void); /* Icon Services (iconservices.c) */
 
 /* Run sound commands whose time has come (at safe points). */
 void sound_pump(void);
+/* Something may have given the sound pump work: it looks at its next call. */
+void sound_pump_wake(void);
 int16_t sound_play_through(gaddr chan, gaddr sndh);
 void sound_beep(void);
 void sound_reset(void);
@@ -836,6 +838,7 @@ void sound_reset(void);
  * sound pump; busy while one is asynchronous. */
 void sound_input_pump(void);
 bool sound_input_busy(void);
+bool sound_input_pumping(void); /* a recording the pump goes on with */
 /* The bytes the recording under way (or the last) has taken so far: what
  * an interrupt routine is being given is the part since its last call. */
 uint32_t sound_input_recorded(void);
@@ -846,6 +849,7 @@ uint32_t sound_input_grab(int16_t *out, uint32_t want, double hz);
 void sound_input_grab_end(void);
 /* Video digitizers' play-through, from the sound pump (qt_vdig.c). */
 void qt_vdig_pump(void);
+bool qt_vdig_playing_through(void); /* one may have a frame due */
 /* PCM straight to the host on a channel id of the caller's (movies). */
 void sound_host_pcm(int id, const int16_t *pcm, int frames, int nch, double rate, float volume);
 void sound_host_stop(int id);

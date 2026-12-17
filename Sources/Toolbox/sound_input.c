@@ -467,6 +467,9 @@ uint32_t sound_input_recorded(void) { return rec.done; }
 
 void sound_input_pump(void) { record_pump(); }
 
+/* Whether the pump has a recording to go on with (record_pump). */
+bool sound_input_pumping(void) { return rec_stop_due || (rec.active && !rec.paused); }
+
 static void start_recording(gaddr pb, int16_t file, bool async)
 {
     uint32_t count = rd32(pb + SPB_count), ms = rd32(pb + SPB_milliseconds);

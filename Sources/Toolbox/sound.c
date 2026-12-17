@@ -186,8 +186,19 @@ void machine_set_sound_handler(machine_sound_fn fn, void *ctx)
 
 static uint64_t now_ns(void) { return machine_time_ns(); }
 
+/* When the sound pump next has something to do (machine ns), worked out
+ * at the end of each pump from what is playing and queued; until then a
+ * pump (at every TickCount, event call and interrupt) returns at once.
+ * Whatever may give it work sooner (a call on a channel, a sound to the
+ * host, the Sound Driver, a resume or restore) sets it back to 0, as does
+ * the clock going back.  UINT64_MAX: nothing waits on the clock. */
+BB_HOST static uint64_t pump_due, pump_at;
+
+void sound_pump_wake(void) { pump_due = 0; }
+
 static channel *find(gaddr chan)
 {
+    sound_pump_wake(); /* a call on the channel: what it waits for may change */
     for (int i = 0; i < MAX_CHANNELS; i++)
         if (chans[i].chan == chan && chan)
             return &chans[i];
@@ -250,6 +261,7 @@ static channel *add(gaddr chan, bool owned)
             chans[i].rate_mult = 0x00010000;
             memset(&ssp[i], 0, sizeof ssp[i]);
             scan_top_use(&chans_top, i, MAX_CHANNELS);
+            sound_pump_wake();
             return &chans[i];
         }
     return NULL;
@@ -328,6 +340,7 @@ static void emit(channel *c, const int16_t *pcm, int frames, int nch, double rat
         stop_host(c);
     }
     sound_replay_due();
+    sound_pump_wake(); /* the channel's time, and what the host has to hear */
     uint64_t start = c->busy_until > now_ns() ? c->busy_until : now_ns();
     c->busy_until = start + (uint64_t)((double)frames / rate * 1e9);
     if (sound_fn) {
@@ -879,6 +892,9 @@ static void dispatch(channel *c, sndcmd cmd, gaddr result_cmd)
         exec(c, cmd, result_cmd);
     else
         through(c, cmd, first, result_cmd, 0);
+    /* (A modifier's or callback's code may have run a pump meanwhile, with
+     * the command not yet done: the pump looks again.) */
+    sound_pump_wake();
 }
 
 /* Call a program's sound routine (doubleBack, callBack, a completion) at
@@ -901,6 +917,7 @@ static void call_at_interrupt(gaddr fn, uint32_t arg_bytes)
     idle_interrupt_leave();
     g_cpu->a[7] = sp;
     g_cpu->sr = (uint16_t)((g_cpu->sr & ~0x0700) | (sr & 0x0700));
+    sound_pump_wake(); /* (as after a command: the routine may have pumped) */
 }
 
 /* Double buffering: each ready buffer goes to the host a little before the
@@ -1031,10 +1048,21 @@ bool sound_active(void)
     return sd_write_on() || qt_tune_playing() || sound_input_busy();
 }
 
+static uint64_t pump_next_due(void);
+
 void sound_pump(void)
 {
     if (in_pump)
         return;
+    /* Nothing due yet: no clock read at all when nothing waits on it.  A
+     * recording takes the host's samples as they come, at every pump. */
+    if (pump_due && !sound_input_pumping()) {
+        if (pump_due == UINT64_MAX)
+            return;
+        uint64_t t = now_ns();
+        if (t < pump_due && t >= pump_at)
+            return;
+    }
     in_pump = true;
     sound_replay_due();
     heard_trim_all();
@@ -1051,11 +1079,14 @@ void sound_pump(void)
     sound_input_pump();
     qt_tune_pump();
     qt_vdig_pump();
+    pump_at = now_ns();
+    pump_due = pump_next_due();
     in_pump = false;
 }
 
 static int16_t enqueue(channel *c, sndcmd cmd)
 {
+    sound_pump_wake();
     int next = (c->tail + 1) % QUEUE_LEN;
     if (next == c->head)
         return queueFull;
@@ -1281,6 +1312,7 @@ static int16_t play_resource(channel *c, gaddr sndh)
  * the call made again: the program's channel, or a private one. */
 static channel *gave_up(gaddr chan, int kind, uint32_t key)
 {
+    sound_pump_wake();
     for (int i = 0; i < MAX_CHANNELS; i++)
         if (chans[i].chan && chans[i].resume_kind == kind && chans[i].resume_key == key &&
             chans[i].chan == (chan ? chan : 0xFFFFFFFFu))
@@ -2095,6 +2127,7 @@ static int16_t sd_wait(gaddr pb);
 
 static int16_t sd_write(gaddr pb, bool async)
 {
+    sound_pump_wake();
     if (!async && pb == sd_gave_up) { /* made again after a drain: playing or played */
         sd_gave_up = 0;
         return sd_wait(pb);
@@ -2187,6 +2220,7 @@ static int16_t sd_wait(gaddr pb)
 
 static int16_t sd_kill(gaddr pb)
 {
+    sound_pump_wake();
     /* Writes that finished but whose completions have not run yet: those
      * run now, and what they write is killed as well. */
     for (int n = 0; n < 100000; n++) {
@@ -2232,6 +2266,7 @@ BB_HOST static bool replay_pcm, replay_midi, replay_noted;
 
 void sound_after_resume(void)
 {
+    sound_pump_wake();
     replay_pcm = replay_midi = replay_noted = true;
     sound_record_note("resumed");
 }
@@ -2244,6 +2279,7 @@ void sound_after_resume(void)
  * resuming, until the program places its sources again. */
 void sound_before_restore(void)
 {
+    sound_pump_wake();
     sound_record_note("restore");
     memset(ssp, 0, sizeof ssp);
     for (int i = 0; i < MAX_SYNTHS; i++)
@@ -2324,6 +2360,38 @@ static void heard_trim_all(void)
         heard_trim(&hw_chan, now);
 }
 
+/* When the sound pump next has work (sound_pump): the soonest of a queued
+ * command's turn (when the sound before it ends), a double buffer's next
+ * hand-over, a kept sound having played, the Sound Driver's next tick or
+ * write's end; now for a resume's replay, a tune playing or a digitizer's
+ * play-through.  A paused channel waits for a call. */
+static uint64_t pump_next_due(void)
+{
+    if (replay_pcm || replay_midi || replay_noted || qt_tune_playing() || qt_vdig_playing_through())
+        return 0;
+    uint64_t due = UINT64_MAX;
+#define DUE(t) due = (t) < due ? (t) : due
+    for (int i = 0; i < chans_in_use(); i++) {
+        const channel *c = &chans[i];
+        if (c->nheard)
+            DUE(c->heard[0].end_ns);
+        if (!c->chan || c->paused)
+            continue;
+        if (c->db)
+            DUE(c->busy_until > DB_LEAD_NS ? c->busy_until - DB_LEAD_NS : 0);
+        if (c->head != c->tail)
+            DUE(c->busy_until);
+    }
+    if (sd_chan.nheard)
+        DUE(sd_chan.heard[0].end_ns);
+    if (hw_chan.nheard)
+        DUE(hw_chan.heard[0].end_ns);
+    if (sd_pb)
+        DUE(sd_ft ? (sd_ft_next > DB_LEAD_NS / 2 ? sd_ft_next - DB_LEAD_NS / 2 : 0) : sd_chan.busy_until);
+#undef DUE
+    return due;
+}
+
 /* SndAppDead: the program is gone, and its channels with it. */
 void sound_app_dead(void)
 {
@@ -2334,6 +2402,7 @@ void sound_app_dead(void)
 
 void sound_reset(void)
 {
+    sound_pump_wake();
     alert_snd = 0; /* the system heap is new */
     alert_known = false;
     sd_pb = sd_ft = sd_gave_up = 0;

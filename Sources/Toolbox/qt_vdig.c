@@ -455,10 +455,15 @@ static void play_through(vdig *v)
     v->pt_shown = v->frame;
 }
 
+/* Whether a digitizer had play-through on at the last pump (or may have:
+ * a new process looks first), for the sound pump's wait. */
+BB_HOST static bool pt_any = true, pt_seen;
+
 static void each_pump(void *self, uint32_t ci)
 {
     vdig *v = self;
     (void)ci;
+    pt_seen |= v->pt_on;
     if (v->pt_on && (v->pt_dest || v->pt_port) && update_picture(v))
         play_through(v);
 }
@@ -849,6 +854,10 @@ static int32_t vdig_call(qtc_call *k)
     }
     case 0x2E: /* VDSetPlayThruOnOff(short) */
         v->pt_on = (int16_t)a[0] != 0;
+        if (v->pt_on) {
+            pt_any = true;
+            sound_pump_wake();
+        }
         if (v->pt_on && (v->pt_dest || v->pt_port)) {
             update_picture(v);
             play_through(v);
@@ -1107,10 +1116,14 @@ uint32_t qt_vdig_default(void)
     return camera_class.component ? camera_class.component : pattern_class.component;
 }
 
+bool qt_vdig_playing_through(void) { return pt_any; }
+
 /* Play-through goes on as the hardware's did: a frame whenever one is due. */
 void qt_vdig_pump(void)
 {
+    pt_seen = false;
     qtc_each(&pattern_class, each_pump);
     if (camera_class.component)
         qtc_each(&camera_class, each_pump);
+    pt_any = pt_seen;
 }

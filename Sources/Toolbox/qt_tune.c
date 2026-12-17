@@ -406,6 +406,7 @@ static int32_t tune_queue(player *p, gaddr params)
         return r;
     uint64_t now = machine_time_ns();
     p->q[p->nq++] = s;
+    sound_pump_wake();
     if (p->nq == 1) {
         p->start_ns = p->last_end_ns ? chained_start(p->last_end_ns, now) : now;
         feed(p, now);

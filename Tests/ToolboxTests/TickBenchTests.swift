@@ -29,8 +29,42 @@ extension BlueBox {
             return p
         }
 
-        func spin68k(jit: Bool) {
+        /// What the Sound Manager has going while the loop spins: nothing,
+        /// a channel open and quiet (a game between sounds), or a long
+        /// sound playing with a callBackCmd queued behind it.
+        enum Sound: String { case none = "", open = "+open", playing = "+play" }
+
+        func soundStart(_ sound: Sound) -> UInt32 {
+            guard sound != .none else { return 0 }
+            machine_set_sound_handler({ _, _, _, _, _, _, _ in }, nil)
+            let chanp = tb_NewPtr(4, false, true)
+            _ = tb_SndNewChannel(chanp, 5, 0, 0)
+            let chan = rd32(chanp)
+            guard sound == .playing else { return chan }
+            // 100,000 samples at 1 kHz: longer than any run
+            let n: UInt32 = 100_000
+            let h = tb_NewPtr(Int32(22 + n), false, true)
+            wr32(h + 4, n)
+            wr32(h + 8, 0x03E8_0000)
+            wr8(h + 21, 60)
+            for i in 0..<n { wr8(h + 22 + i, 0x80) }
+            let cmd = tb_NewPtr(8, false, true)
+            wr16(cmd, 81); wr32(cmd + 4, h)          // bufferCmd
+            _ = tb_SndDoImmediate(chan, cmd)
+            wr16(cmd, 13); wr32(cmd + 4, 0)          // callBackCmd
+            _ = tb_SndDoCommand(chan, cmd, 1)
+            return chan
+        }
+
+        func soundEnd(_ chan: UInt32) {
+            if chan != 0 { _ = tb_SndDisposeChannel(chan, 1) }
+            machine_set_sound_handler(nil, nil)
+        }
+
+        func spin68k(jit: Bool, sound: Sound = .none) {
             launchTestApp()
+            let chan = soundStart(sound)
+            defer { soundEnd(chan) }
             // (The stack well away from the code: a store near code goes
             // through the JIT's store watch.)
             let stack = tb_NewPtr(65536, false, true)
@@ -45,7 +79,7 @@ extension BlueBox {
             let n = jit ? Self.calls : Self.calls / 4
             let t0 = Date()
             _ = machine_run(n * 5)
-            report(jit ? "68k-jit" : "68k-interp", Date().timeIntervalSince(t0), UInt64(max(g_cpu!.pointee.d.7, 1)))
+            report((jit ? "68k-jit" : "68k-interp") + sound.rawValue, Date().timeIntervalSince(t0), UInt64(max(g_cpu!.pointee.d.7, 1)))
         }
 
         func threadCPU() -> Double {
@@ -88,8 +122,10 @@ extension BlueBox {
             withUnsafeMutableBytes(of: &g_ppc.gpr) { $0.storeBytes(of: v, toByteOffset: n * 4, as: UInt32.self) }
         }
 
-        func spinPPC(jit: Bool) {
+        func spinPPC(jit: Bool, sound: Sound = .none) {
             launchTestApp()
+            let chan = soundStart(sound)
+            defer { soundEnd(chan) }
             _ = cfm_ppc_cpu()
             g_cpu!.pointee.halted = false
             g_ppc.halted = false
@@ -115,7 +151,7 @@ extension BlueBox {
             let t0 = Date()
             _ = machine_run(n * 7)
             let ran = withUnsafeBytes(of: g_ppc.gpr) { $0.load(fromByteOffset: 31 * 4, as: UInt32.self) }
-            report(jit ? "ppc-jit" : "ppc-interp", Date().timeIntervalSince(t0), UInt64(max(ran, 1)))
+            report((jit ? "ppc-jit" : "ppc-interp") + sound.rawValue, Date().timeIntervalSince(t0), UInt64(max(ran, 1)))
         }
 
         @Test func ppcInterpreted() {
@@ -126,6 +162,36 @@ extension BlueBox {
         @Test func ppcJIT() {
             guard Self.on, ppc_jit_available() else { return }
             spinPPC(jit: true)
+        }
+
+        @Test func m68kJITChannelOpen() {
+            guard Self.on, cpu_jit_available() else { return }
+            spin68k(jit: true, sound: .open)
+        }
+
+        @Test func ppcJITChannelOpen() {
+            guard Self.on, ppc_jit_available() else { return }
+            spinPPC(jit: true, sound: .open)
+        }
+
+        @Test func m68kInterpretedSoundPlaying() {
+            guard Self.on else { return }
+            spin68k(jit: false, sound: .playing)
+        }
+
+        @Test func m68kJITSoundPlaying() {
+            guard Self.on, cpu_jit_available() else { return }
+            spin68k(jit: true, sound: .playing)
+        }
+
+        @Test func ppcInterpretedSoundPlaying() {
+            guard Self.on else { return }
+            spinPPC(jit: false, sound: .playing)
+        }
+
+        @Test func ppcJITSoundPlaying() {
+            guard Self.on, ppc_jit_available() else { return }
+            spinPPC(jit: true, sound: .playing)
         }
     }
 }
