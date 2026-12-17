@@ -148,7 +148,11 @@ static void back_forget(void);
 static void upd_forget(void);
 BB_HOST static int nopen;
 
-void wmhold_before_restore(void)
+/* Everything here forgotten: the stores, the settling, any hold.  At boot
+ * (machine_boot) a fresh machine starts with none, as BB_HOST statics
+ * outlive a boot in one process (the test harness reboots, as qd_text_reset
+ * clears the outline strikes); and before a save point is put back (above). */
+void wmhold_reset(void)
 {
     back_forget();
     upd_forget();
@@ -161,6 +165,8 @@ void wmhold_before_restore(void)
     held_dialog = 0;
     present_hold_end();
 }
+
+void wmhold_before_restore(void) { wmhold_reset(); }
 
 /* What is kept, for the tests: the windows' stores and the desktop's. */
 int wmhold_stores_kept(void)
@@ -499,6 +505,25 @@ void wmhold_drop(gaddr w)
 }
 
 void wmhold_moved(int dh, int dv) { present_hold_moved(dh, dv); }
+
+/* A window about to be shown, hidden, closed or sized: the presenters hold
+ * the screen as it is now (a static hold, as the outline drag's drop), so
+ * the erase and the frame drawn under it are not seen half done; the
+ * caller settles it after the repaint (wmhold_settle), which lets it go
+ * once the window's update is drawn.  Left alone over a drag's or a
+ * dialog's hold (a call nested in another keeps the outer hold).  Only when
+ * the whole screen is shown: rootless hosts draw each window from its own
+ * surface and its kept pixels (the back store below), where a newly shown
+ * window whole-screen hold would have nothing of, so there the host's
+ * per-window backing is what keeps the change from being seen half done. */
+bool wmhold_reveal_begin(void)
+{
+    if (held_dialog || present_hold_on() || display_rootless())
+        return false;
+    settling = false;
+    begin(0, false);
+    return present_hold_on();
+}
 
 /* After the move: wait for the windows it left with updates to draw. */
 void wmhold_settle(void)

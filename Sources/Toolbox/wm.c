@@ -70,6 +70,7 @@ static void forget_varcode(gaddr w)
 static gaddr wlist(void) { return rd32(LM_WindowList); }
 static gaddr wmgr_port(void) { return rd32(LM_WMgrPort); }
 static bool wvisible(gaddr w) { return WindowRecord_visible(w) != 0; }
+static bool reveal_for(gaddr w); /* the smooth-reveal hold for an ordinary window (below) */
 
 /* Global offset of a window port: local = global + (dh, dv). */
 /* Collapsed windows (WindowShade, Mac OS 8's collapse box): only their
@@ -1987,12 +1988,17 @@ static void close_window(gaddr w, bool keep_parts)
     if (!keep_parts)
         free_window_parts(w);
     forget_varcode(w);
+    /* What the closed window uncovers shows whole, no flash of the erased
+     * area before the windows behind draw their updates. */
+    bool held = was_visible ? reveal_for(w) : false;
     if (was_visible) {
         if (was_front)
             update_active();
         repaint(&s);
     }
     hrgn_free(&s);
+    if (held)
+        wmhold_settle();
 }
 
 void tb_CloseWindow(gaddr w)
@@ -2061,6 +2067,15 @@ void tb_DisposeWindow(gaddr w)
 /* ---------------------------------------------------------------------- */
 /* Showing, hiding, ordering */
 
+/* The smooth-reveal hold (wmhold_reveal_begin) for an ordinary window
+ * shown, hidden, closed or sized on the whole screen; not for a dialog,
+ * which has its own hold (the host's native alert) and modal timing, so
+ * showing a plain dialog starts no hold. */
+static bool reveal_for(gaddr w)
+{
+    return WindowRecord_windowKind(w) != dialogKind ? wmhold_reveal_begin() : false;
+}
+
 void tb_ShowWindow(gaddr w)
 {
     if (!w)
@@ -2069,12 +2084,15 @@ void tb_ShowWindow(gaddr w)
         return;
     if (WindowRecord_windowKind(w) == dialogKind)
         dialog_will_show(w); /* one the host may show as its own alert held off the screen */
+    bool held = reveal_for(w); /* the window shows whole, no flash of the erased content */
     WindowRecord_set_visible(w, 1);
     call_wdef(w, wCalcRgns, 0);
     wmhold_will_cover_window(w, 0, 0, false);
     update_active();
     repaint_rgn_of(w);
     appearance_sound(fourcc(window_sound(w, "opn")));
+    if (held)
+        wmhold_settle();
 }
 
 void tb_HideWindow(gaddr w)
@@ -2086,6 +2104,7 @@ void tb_HideWindow(gaddr w)
     hrgn s;
     hrgn_init(&s);
     rgn_read(WindowRecord_strucRgn(w), &s);
+    bool held = reveal_for(w); /* what it uncovers shows whole, no flash */
     /* The front window hidden gets its deactivate event, unless one is
      * waiting already, as in the ROM; DisposeWindow takes it back. */
     bool was_front = same_window(front_active(), w);
@@ -2097,6 +2116,8 @@ void tb_HideWindow(gaddr w)
         update_active();
     repaint(&s);
     hrgn_free(&s);
+    if (held)
+        wmhold_settle();
 }
 
 void tb_ShowHide(gaddr w, int8_t flag)
@@ -2106,6 +2127,7 @@ void tb_ShowHide(gaddr w, int8_t flag)
     /* Like Show/HideWindow but without changing the highlighting. */
     if ((wvisible(w) != 0) == (flag != 0))
         return;
+    bool held = reveal_for(w); /* shown or hidden whole, no flash */
     hrgn s;
     hrgn_init(&s);
     WindowRecord_set_visible(w, flag ? 1 : 0);
@@ -2116,6 +2138,8 @@ void tb_ShowHide(gaddr w, int8_t flag)
     repaint(&s);
     hrgn_free(&s);
     took_front();
+    if (held)
+        wmhold_settle();
 }
 
 void tb_HiliteWindow(gaddr w, int8_t flag)
@@ -2814,6 +2838,11 @@ void tb_SizeWindow(gaddr w, int16_t width, int16_t height, int8_t flag)
 {
     if (!w)
         return;
+    /* The grown or shrunk window shows whole: the presenters hold the
+     * screen as it was until the frame and new content have drawn again,
+     * so GrowWindow's resize shows no flash between the erase and the
+     * update. */
+    bool held = wvisible(w) ? reveal_for(w) : false;
     hrgn old, old_cont, pending;
     hrgn_init(&old);
     hrgn_init(&old_cont);
@@ -2878,6 +2907,8 @@ void tb_SizeWindow(gaddr w, int16_t width, int16_t height, int8_t flag)
     hrgn_free(&old);
     hrgn_free(&pending);
     hrgn_free(&now);
+    if (held)
+        wmhold_settle();
 }
 
 int32_t tb_PinRect(gaddr r, uint32_t p)
@@ -3229,6 +3260,11 @@ void tb_ZoomWindow(gaddr wp, int16_t part, int8_t front)
     if (!wp)
         return;
     appearance_sound(fourcc(part == inZoomOut ? "wzmo" : "wzmi"));
+    /* The whole zoom (the move, the resize and the content erased for its
+     * update) shows whole: one hold over all of it, so the inner MoveWindow
+     * and SizeWindow do not each flash.  (SizeWindow's own reveal leaves
+     * this outer hold be.) */
+    bool held = wvisible(wp) ? reveal_for(wp) : false;
     /* As the Window Manager did, with the WStateData in the dataHandle:
      * zooming out keeps the current place as the user state and goes to
      * the standard state; zooming in goes back to the user state. */
@@ -3263,6 +3299,8 @@ void tb_ZoomWindow(gaddr wp, int16_t part, int8_t front)
         repaint(&cont);
         hrgn_free(&cont);
     }
+    if (held)
+        wmhold_settle();
 }
 
 /* ---------------------------------------------------------------------- */

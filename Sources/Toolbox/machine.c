@@ -801,6 +801,7 @@ bool machine_boot(bool census)
      * a background-only program that never calls InitWindows still shows
      * its windows through it (Web Archer's search bar). */
     wm_rebuild_desk();
+    wmhold_reset(); /* a fresh machine: no stores, settling or hold from the last */
     display_reset();
     idle_reset();
     pace_reset();

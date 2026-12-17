@@ -764,5 +764,82 @@ extension BlueBox {
             tb_DisposeWindow(front)
             tb_DisposeWindow(back)
         }
+
+        // ---- Opening, closing and growing windows shown whole ----
+        //
+        // As a drag holds the presenters, a window shown, closed or sized
+        // holds the screen as it was until the window and what it uncovered
+        // have drawn their updates, so the moment between the Window
+        // Manager's erase and the program's update is not seen (a flash of
+        // white content as a window opens, or of the erased area as one
+        // closes or grows).
+
+        /// A window opened: the presenters show the screen as it was (the
+        /// black backdrop where the window opens) until the new window's
+        /// update is drawn, not the white content the erase left.
+        @Test func openingAWindowHoldsUntilItsUpdate() {
+            launchTestApp()
+            _ = initToolbox()
+            defer { present_hold_end() }
+            let back = tb_NewCWindow(0, rect(40, 0, 760, 1024), 0, 1, 0, 0xFFFF_FFFF, 0, 0)
+            tb_SetPort(back)
+            tb_PaintRect(rect(0, 0, 720, 1024))
+            tb_ValidRect(rect(0, 0, 720, 1024))
+            let full = [40, 0, 760, 1024]
+            let w = tb_NewCWindow(0, rect(200, 100, 400, 400), 0, 0, 0, 0xFFFF_FFFF, 0, 0) // invisible
+            tb_ShowWindow(w)
+            #expect(present_hold_on())
+            #expect(tb_EmptyRgn(WindowRecord_updateRgn(w)) == 0) // its content waits for an update
+            #expect(shown(full, 250, 300) == black)             // the backdrop still, not the opened window
+            tb_BeginUpdate(w)
+            tb_SetPort(w)
+            tb_PaintRect(rect(0, 0, 200, 300)) // the program draws its content
+            tb_EndUpdate(w)
+            #expect(!present_hold_on())
+            tb_DisposeWindow(w)
+            tb_DisposeWindow(back)
+        }
+
+        /// A window closed: the screen is held (the closing window still
+        /// shown where it was) until the window it uncovers has drawn again.
+        @Test func closingAWindowHoldsUntilTheUpdate() {
+            launchTestApp()
+            _ = initToolbox()
+            defer { present_hold_end() }
+            let (back, front) = twoWindows()
+            let b = bbox(WindowRecord_strucRgn(back)), f = bbox(WindowRecord_strucRgn(front))
+            let (h, v) = ((f[1] + f[3]) / 2, (f[0] + f[2]) / 2) // the middle of the front window
+            #expect(screen(h, v) == white)
+            tb_CloseWindow(front)
+            #expect(present_hold_on())
+            #expect(tb_EmptyRgn(WindowRecord_updateRgn(back)) == 0) // the back window redraws what was under it
+            #expect(shown(b, h, v) == white)                        // the front window still shown there
+            tb_BeginUpdate(back)
+            tb_SetPort(back)
+            tb_PaintRect(rect(0, 0, 340, 460))
+            tb_EndUpdate(back)
+            #expect(!present_hold_on())
+            tb_DisposeWindow(back)
+        }
+
+        /// A window grown: the screen is held until the new content's update
+        /// is drawn, so the erased band never flashes.  The hold ends on its
+        /// own with no update (a third of a second), as a drag's does.
+        @Test func growingAWindowHoldsUntilItsUpdate() {
+            launchTestApp()
+            _ = initToolbox()
+            defer { present_hold_end() }
+            let w = tb_NewCWindow(0, rect(100, 100, 200, 200), 0, 1, 0, 0xFFFF_FFFF, 0, 0) // documentProc
+            tb_SetPort(w)
+            tb_PaintRect(rect(0, 0, 100, 100))
+            tb_ValidRect(rect(0, 0, 100, 100))
+            tb_SizeWindow(w, 300, 250, 1) // fUpdate: the new content queued for an update
+            #expect(present_hold_on())
+            #expect(tb_EmptyRgn(WindowRecord_updateRgn(w)) == 0)
+            wr32(UInt32(LM_Ticks), rd32(UInt32(LM_Ticks)) &+ 30)
+            machine_screen_publish()
+            #expect(!present_hold_on())
+            tb_DisposeWindow(w)
+        }
     }
 }

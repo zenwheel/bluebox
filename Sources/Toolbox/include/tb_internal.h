@@ -705,7 +705,16 @@ void wmhold_drag_begin(gaddr w);
 void wmhold_drop(gaddr w);
 void wmhold_moved(int dh, int dv);
 void wmhold_settle(void);
+/* A window shown, hidden, closed or sized: the presenters hold the screen
+ * as it is now (before the frame is drawn and the content erased) until
+ * the window and what the change uncovered have drawn again (wmhold_settle
+ * after the repaint), so the open, close or grow shows whole with no flash
+ * of the erased content between the erase and the update.  True if a hold
+ * was begun (settle only then); not over a drag's or a dialog's hold, so a
+ * call nested in another (ZoomWindow's SizeWindow) leaves the outer one. */
+bool wmhold_reveal_begin(void);
 void wmhold_poll(void);
+void wmhold_reset(void);          /* a fresh machine (boot): the stores, settling and any hold forgotten */
 void wmhold_before_restore(void); /* a save point put back: what was kept is forgotten */
 int wmhold_stores_kept(void);     /* tests */
 /* A dialog the host may show as its own alert, being shown: held off the
