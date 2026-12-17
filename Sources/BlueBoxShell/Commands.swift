@@ -572,6 +572,8 @@ func usageText(linux: Bool = linuxBuild) -> String {
           Run a classic application.  The argument may be an AppleDouble application
           (data file + ._ sidecar) or a .bin/.sit/.sea/.cpt/.hqx file, which is first
           added to the library; --app picks one when the archive holds several.
+          An encrypted archive or image takes --password (and --brute-force, bounded
+          by --brute-force-tries N), as bluebox import does.
     \(headless)\
           --walk-menus  a headless run chooses every menu item it can, dismissing the
                  dialogs they open, and says each step (for finding what breaks;
@@ -819,12 +821,18 @@ func usageText(linux: Bool = linuxBuild) -> String {
           Ask every running classic program (with this home folder) to quit, as the
           Finder's Shut Down did: each its Quit event or its own Quit command, so it
           still asks about unsaved changes; a Finder last.  Fails if one stays.
-      bluebox import <file>... [--library dir] [--force]
+      bluebox import <file>... [--library dir] [--force] [--password P] [--brute-force]
           Add MacBinary (.bin), StuffIt (.sit/.sea), Compact Pro (.cpt), BinHex (.hqx),
           .zip or disk image (.img .dsk .dc42 .iso .toast .hfs .cdr .dmg .smi .dart:
           Disk Copy 4.2 and 6 (NDIF, every compression), UDIF of any compression,
           DART, raw HFS/HFS+/MFS) files to the library as AppleDouble.  Archives
           need unar (The Unarchiver); a disk image's files are copied out of it.
+          --password P gives the password for an encrypted archive or ShrinkWrap
+          image (at a terminal one is asked for; a blank line skips, extracting
+          whatever is not encrypted).  --brute-force searches a forgotten password
+          for the weak formats only (Compact Pro, classic StuffIt by a dictionary,
+          a ShrinkWrap image by its 40-bit key on the GPU where there is one),
+          bounded by --brute-force-tries N; StuffIt X (.sitx, AES) is refused.
     \(install)\
       bluebox pretranslate <app-or-archive> [run options]
           Translate the program's code into the JIT's cache ahead of its first run, as a
@@ -1388,6 +1396,7 @@ func runCommand(_ args: [String], resume: String? = nil) {
     var idleMinutes = 5.0
     var floppyImage: String?
     var printTo: String?
+    var ingestOptions = IngestOptions()
     var appearance = Int32(MACHINE_APPEARANCE_BW)
     var appearanceGiven = false
     var themePath: String?
@@ -1397,6 +1406,15 @@ func runCommand(_ args: [String], resume: String? = nil) {
         switch a {
         case "--census": census = true
         case "--headless": headless = true
+        case "--password":
+            i += 1
+            guard i < args.count else { usage() }
+            ingestOptions.password = args[i]
+        case "--brute-force": ingestOptions.bruteForce = true
+        case "--brute-force-tries":
+            i += 1
+            guard i < args.count, let n = Int(args[i]), n >= 0 else { fail("--brute-force-tries takes a count") }
+            ingestOptions.bruteTries = n
         case "--get-terminology": // (bluebox install's) the program's answer to Get AETE, into a file
             i += 1
             guard i < args.count else { usage() }
@@ -1729,7 +1747,8 @@ func runCommand(_ args: [String], resume: String? = nil) {
         i += 1
     }
     guard var app else { usage() }
-    app = resolveApplication(app, named: appName)
+    ingestOptions.interactive = !headless && isatty(0) != 0
+    app = resolveApplication(app, named: appName, options: ingestOptions)
     // A walk types the user's own serial into the program's registration,
     // from their serials file, and none of its own.
     if walkMenus { giveWalkSerials(app: app) }
@@ -2702,21 +2721,23 @@ func findListedApplication(_ spec: String, library: String = defaultLibrary(), d
 
 /// A file that is not an application (an INIT, a cdev) by path, ingesting
 /// MacBinary and archives first; `kinds` are the types preferred.
-func resolveFile(_ given: String, kinds: [String]) -> String {
+func resolveFile(_ given: String, kinds: [String], options: IngestOptions = IngestOptions()) -> String {
     let path = findListedApplication(given) ?? given
     switch classify(path) {
     case .appleDouble: return path
     case .plain: fail("\(path) has no resource fork")
     case .macBinary, .archive, .diskImage: break
     }
-    guard let entry = try? ingest(path, library: defaultLibrary()).entry else { fail("cannot read \(path)") }
+    var options = options
+    if options.password == nil { resolveTopLevelPassword(path, options: &options) }
+    guard let entry = try? ingest(path, library: defaultLibrary(), options: options).entry else { fail("cannot read \(path)") }
     let files = scan(entry)
     let wanted = kinds.map(fourCCValue)
     if let f = files.first(where: { wanted.contains($0.type) }) ?? files.first { return f.path }
     fail("no file in \(entry)")
 }
 
-func resolveApplication(_ given: String, named: String?) -> String {
+func resolveApplication(_ given: String, named: String?, options: IngestOptions = IngestOptions()) -> String {
     let path = findListedApplication(given) ?? given
     switch classify(path) {
     case .appleDouble:
@@ -2726,6 +2747,8 @@ func resolveApplication(_ given: String, named: String?) -> String {
     case .macBinary, .archive, .diskImage:
         break
     }
+    var options = options
+    if options.password == nil { resolveTopLevelPassword(path, options: &options) }
     // A self-extracting archive is a program too: what it holds is run
     // when it can be extracted, and the archive itself, which extracts as
     // it did on a Mac (asking for its password, say), when unar cannot
@@ -2734,7 +2757,7 @@ func resolveApplication(_ given: String, named: String?) -> String {
         .flatMap { $0.isApplication && ($0.hasCODE || $0.hasCfrg) ? $0 : nil }
     let entry: String
     do {
-        let result = try ingest(path, library: defaultLibrary())
+        let result = try ingest(path, library: defaultLibrary(), options: options)
         entry = result.entry
         for n in result.notes { eprint("note: \(n)\n") }
     } catch {
@@ -2783,6 +2806,7 @@ func importCommand(_ args: [String]) {
     var files = [String]()
     var library = defaultLibrary()
     var force = false
+    var options = IngestOptions(interactive: isatty(0) != 0)
     var i = 0
     while i < args.count {
         switch args[i] {
@@ -2791,6 +2815,15 @@ func importCommand(_ args: [String]) {
             guard i < args.count else { usage() }
             library = args[i]
         case "--force": force = true
+        case "--password":
+            i += 1
+            guard i < args.count else { usage() }
+            options.password = args[i]
+        case "--brute-force": options.bruteForce = true
+        case "--brute-force-tries":
+            i += 1
+            guard i < args.count, let n = Int(args[i]), n >= 0 else { fail("--brute-force-tries takes a count") }
+            options.bruteTries = n
         default:
             if args[i].hasPrefix("-") { usage() }
             files.append(args[i])
@@ -2801,7 +2834,9 @@ func importCommand(_ args: [String]) {
     var failed = false
     for file in files {
         do {
-            let (entry, notes) = try ingest(file, library: library, force: force)
+            var fileOptions = options
+            if options.password == nil { resolveTopLevelPassword(file, options: &fileOptions) }
+            let (entry, notes) = try ingest(file, library: library, force: force, options: fileOptions)
             print(entry)
             for n in notes { print("  note: \(n)") }
             printEntry(entry)

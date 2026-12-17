@@ -14,6 +14,7 @@
 #ifndef FORKSTORE_DISKIMAGE_H
 #define FORKSTORE_DISKIMAGE_H
 
+#include <signal.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -89,6 +90,38 @@ void diskimage_segments_free(char **paths, uint32_t count);
 int diskimage_join_segments(const char *path, mac_file *f, char *err, size_t errlen);
 /* Decode to the raw HFS volume (malloc'd). */
 bool diskimage_decode(const mac_file *f, uint8_t **vol, size_t *len, char *err, size_t errlen);
+
+/* ---- ShrinkWrap "RSA Crypt" (40-bit RC4) ---- */
+/* ShrinkWrap 3's images can be encrypted with a 40-bit RC4 key = the first
+ * five bytes of MD5(password).  diskimage_decode refuses an encrypted image;
+ * these recover one when the password is known, or by searching its 40-bit
+ * key (for one's own forgotten archives).  40-bit is genuinely weak, but the
+ * key space is 2^40, so a search is heavy: it is opt-in, bounded and
+ * cancellable.  Never used for sound ciphers (StuffIt X's AES). */
+
+/* Whether an NDIF image is encrypted ('bcem' marks it). */
+bool diskimage_ndif_encrypted(const mac_file *f);
+/* The five-byte RC4 key a password gives. */
+void diskimage_ndif_key(const char *password, uint8_t key[5]);
+/* Decode an image, decrypting with a five-byte key when it is encrypted
+ * (key NULL, or an unencrypted image: the same as diskimage_decode).  The
+ * exact keystream framing is confirmed against the volume, so a wrong key or
+ * password fails rather than returning garbage. */
+bool diskimage_decode_key(const mac_file *f, const uint8_t *key, uint8_t **vol, size_t *len, char *err, size_t errlen);
+
+/* How a key search is bounded and watched. */
+typedef struct {
+    volatile sig_atomic_t *cancel; /* non-NULL: set to 1 to stop the search */
+    unsigned long long max_keys;   /* 0: the whole 2^40 space; else a bound */
+    int threads;                   /* 0: one per processor */
+    void (*progress)(void *ctx, unsigned long long tried); /* called now and then, per thread */
+    void *ctx;
+} diskimage_brute;
+/* Search an encrypted NDIF image's 40-bit key by HFS known-plaintext.  1 and
+ * the key (and the decoded volume) on success, 0 if the bound was reached
+ * with no match, 2 if cancelled, -1 on error (err set). */
+int diskimage_bruteforce_ndif(const mac_file *f, const diskimage_brute *bp, uint8_t key[5], uint8_t **vol, size_t *len,
+                              char *err, size_t errlen);
 
 /* The decompressors (diskcodec.c): each writes at most outlen bytes and
  * returns how many, -1 for damaged data, or DISK_CODEC_UNAVAILABLE when the

@@ -280,7 +280,7 @@ func findUnar() -> String? {
 /// control entries named as its folders are, a damaged or encrypted file)
 /// keeps what came out: returned is what failed, to note.
 @discardableResult
-private func unar(_ archive: String, into dest: String) throws -> String? {
+private func unar(_ archive: String, into dest: String, options: IngestOptions = IngestOptions()) throws -> String? {
     guard let tool = findUnar() else { throw IngestError.unarMissing }
     let p = Process()
     p.executableURL = URL(fileURLWithPath: tool)
@@ -292,7 +292,10 @@ private func unar(_ archive: String, into dest: String) throws -> String? {
     #else
     let noQuarantine: [String] = []
     #endif
-    p.arguments = ["-q"] + noQuarantine + ["-k", "hidden", "-D", "-f", "-o", dest, archive]
+    // A password (--password, typed at the prompt, or found by --brute-force)
+    // for an encrypted archive; -p on an unencrypted one does no harm.
+    let password = options.password.map { ["-p", $0] } ?? []
+    p.arguments = ["-q"] + noQuarantine + password + ["-k", "hidden", "-D", "-f", "-o", dest, archive]
     var env = ProcessInfo.processInfo.environment
     env["COPYFILE_DISABLE"] = "1"
     p.environment = env
@@ -311,13 +314,31 @@ private func unar(_ archive: String, into dest: String) throws -> String? {
     if p.terminationStatus != 0 {
         let failed = msg.split(separator: "\n").filter { $0.contains("Failed!") }
         let out = (try? FileManager.default.contentsOfDirectory(atPath: dest)) ?? []
-        if !failed.isEmpty && out.contains(where: { !$0.hasPrefix(".") }) {
+        let gotSome = out.contains(where: { !$0.hasPrefix(".") })
+        // "Continue without it": an archive some of whose members are
+        // encrypted comes out save for those, with a note.
+        let encrypted = looksEncrypted(msg) || failed.contains { looksEncrypted(String($0)) }
+        if !failed.isEmpty && gotSome {
             let first = failed[0].trimmingCharacters(in: .whitespaces)
-            return failed.count == 1 ? first : "\(first), and \(failed.count - 1) more"
+            let note = failed.count == 1 ? first : "\(first), and \(failed.count - 1) more"
+            return encrypted ? note + " (encrypted; give --password to include them)" : note
+        }
+        // Wholly encrypted and no password that worked: keep whatever came out
+        // (nothing, usually) and note it rather than failing the whole import.
+        if encrypted {
+            return options.password == nil
+                ? "encrypted; give --password to extract it (or --brute-force for a weak format)"
+                : "encrypted; the password did not open it"
         }
         throw IngestError.unarFailed(archive, msg.trimmingCharacters(in: .whitespacesAndNewlines))
     }
     return nil
+}
+
+/// Whether unar's message is about an archive it could not decrypt.
+private func looksEncrypted(_ msg: String) -> Bool {
+    let m = msg.lowercased()
+    return m.contains("password") || m.contains("encrypted") || m.contains("wrong key")
 }
 
 /// The types Linux's unar leaves out: it writes a file's Finder info only
@@ -377,7 +398,8 @@ func writeAppleDouble(_ f: inout mac_file, to path: String) throws {
 
 /// Walk an extracted tree: give sidecar-only files an empty data file, decode
 /// MacBinary files in place, and extract nested archives (bounded depth).
-private func normalise(_ dir: String, depth: Int, notes: inout [String]) throws {
+private func normalise(_ dir: String, depth: Int, notes: inout [String],
+                       options: IngestOptions = IngestOptions()) throws {
     let fm = FileManager.default
     // Not contentsOfDirectory: it hides "._" sidecars, so a file with only a
     // resource fork (most 68k programs) never got its empty data file.
@@ -412,7 +434,7 @@ private func normalise(_ dir: String, depth: Int, notes: inout [String]) throws 
         switch classify(path) {
         case .macBinary:
             do {
-                try decodeMacBinary(path, into: dir, depth: depth, notes: &notes)
+                try decodeMacBinary(path, into: dir, depth: depth, notes: &notes, options: options)
                 try? fm.removeItem(atPath: path) // only an encoding wrapper
             } catch {
                 notes.append("\(name): not decoded (\(error))")
@@ -423,7 +445,7 @@ private func normalise(_ dir: String, depth: Int, notes: inout [String]) throws 
                 // here: read with the first.
                 let parts = segmentParts(path)
                 if parts.count > 1 && parts[0] != path { continue }
-                let vol = try extractDiskImage(path, into: dir, notes: &notes)
+                let vol = try extractDiskImage(path, into: dir, notes: &notes, options: options)
                 notes.append("\(name): extracted volume \"\((vol as NSString).lastPathComponent)\""
                              + (parts.count > 1 ? " from its \(parts.count) parts" : ""))
                 // The volume replaces the image (a copy: the original stays where it was).
@@ -431,7 +453,7 @@ private func normalise(_ dir: String, depth: Int, notes: inout [String]) throws 
                     try? fm.removeItem(atPath: part)
                     try? fm.removeItem(atPath: sidecarPath(part))
                 }
-                try normalise(vol, depth: depth + 1, notes: &notes)
+                try normalise(vol, depth: depth + 1, notes: &notes, options: options)
             } catch IngestError.segmentPart(_, let msg) {
                 notes.append("\(name): \(msg)")
             } catch {
@@ -442,10 +464,10 @@ private func normalise(_ dir: String, depth: Int, notes: inout [String]) throws 
             if !fm.fileExists(atPath: sub) {
                 try fm.createDirectory(atPath: sub, withIntermediateDirectories: true)
                 do {
-                    if let failed = try unar(path, into: sub) {
+                    if let failed = try unar(path, into: sub, options: options) {
                         notes.append("\(name): partly extracted (\(failed))")
                     }
-                    try normalise(sub, depth: depth + 1, notes: &notes)
+                    try normalise(sub, depth: depth + 1, notes: &notes, options: options)
                 } catch {
                     try? fm.removeItem(atPath: sub)
                     notes.append("\(name): not extracted (\(error))")
@@ -457,7 +479,8 @@ private func normalise(_ dir: String, depth: Int, notes: inout [String]) throws 
     }
 }
 
-private func decodeMacBinary(_ path: String, into dir: String, depth: Int, notes: inout [String]) throws {
+private func decodeMacBinary(_ path: String, into dir: String, depth: Int, notes: inout [String],
+                             options: IngestOptions = IngestOptions()) throws {
     guard let data = FileManager.default.contents(atPath: path) else { throw IngestError.unreadable(path) }
     var bytes = Array(data)
     var f = mac_file()
@@ -471,10 +494,10 @@ private func decodeMacBinary(_ path: String, into dir: String, depth: Int, notes
         // unar understands MacBinary-wrapped archives directly.
         let sub = dir + "/" + hostName(name) + " ƒ"
         try FileManager.default.createDirectory(atPath: sub, withIntermediateDirectories: true)
-        if let failed = try unar(path, into: sub) {
+        if let failed = try unar(path, into: sub, options: options) {
             notes.append("\(name): partly extracted (\(failed))")
         }
-        try normalise(sub, depth: depth + 1, notes: &notes)
+        try normalise(sub, depth: depth + 1, notes: &notes, options: options)
         return
     }
     try writeAppleDouble(&f, to: dir + "/" + hostName(name))
@@ -508,7 +531,8 @@ let importerVersion = 4
 
 /// Ingest a file into the library.  Re-ingesting an unchanged source reuses
 /// the existing entry.  Returns the entry folder and any notes.
-func ingest(_ source: String, library: String, force: Bool = false) throws -> (entry: String, notes: [String]) {
+func ingest(_ source: String, library: String, force: Bool = false,
+            options: IngestOptions = IngestOptions()) throws -> (entry: String, notes: [String]) {
     let fm = FileManager.default
     guard fm.isReadableFile(atPath: source) else { throw IngestError.unreadable(source) }
     let entry = library + "/" + entryName(source)
@@ -523,12 +547,12 @@ func ingest(_ source: String, library: String, force: Bool = false) throws -> (e
     do {
         switch classify(source) {
         case .macBinary:
-            try decodeMacBinary(source, into: entry, depth: 0, notes: &notes)
+            try decodeMacBinary(source, into: entry, depth: 0, notes: &notes, options: options)
         case .archive:
-            if let failed = try unar(source, into: entry) {
+            if let failed = try unar(source, into: entry, options: options) {
                 notes.append("partly extracted (\(failed))")
             }
-            try normalise(entry, depth: 1, notes: &notes)
+            try normalise(entry, depth: 1, notes: &notes, options: options)
         case .appleDouble, .diskImage:
             // A segmented image's other parts come with it.
             for part in [source] + segmentParts(source).filter({ $0 != source }) {
@@ -538,7 +562,7 @@ func ingest(_ source: String, library: String, force: Bool = false) throws -> (e
                     try fm.copyItem(atPath: sidecarPath(part), toPath: entry + "/._" + name)
                 }
             }
-            try normalise(entry, depth: 1, notes: &notes)
+            try normalise(entry, depth: 1, notes: &notes, options: options)
         case .plain:
             throw IngestError.notAnArchive(source)
         }
@@ -546,8 +570,10 @@ func ingest(_ source: String, library: String, force: Bool = false) throws -> (e
         try? fm.removeItem(atPath: entry)
         throw error
     }
-    // Something left unextracted is tried again next time.
-    if !notes.contains(where: { $0.contains("not extracted") || $0.contains("not decoded") }) {
+    // Something left unextracted (or encrypted without a password) is tried
+    // again next time, so a later import with --password can finish it.
+    if !notes.contains(where: { $0.contains("not extracted") || $0.contains("not decoded")
+            || $0.contains("encrypted") }) {
         _ = fm.createFile(atPath: stampPath, contents: Data(stamp.utf8))
     }
     return (entry, notes)
@@ -743,10 +769,12 @@ private func rawFromUDIF(_ path: String) throws -> String {
 /// notes it made (the hdiutil conversion below).  A raw image (a bare
 /// volume, or behind a partition map) is read where it lies, mapped from the
 /// file — a CD or hard disk image can be gigabytes — and other kinds are
-/// decoded into memory; `format` names the kind for messages.  Shared by
-/// extractDiskImage, which copies the volume out, and the census's
-/// read-only listing of what an image holds (applicationsInImage).
-func withDiskImageVolume<T>(_ path: String,
+/// decoded into memory; `format` names the kind for messages.  A
+/// ShrinkWrap-encrypted NDIF image is decrypted with `options` (a password,
+/// or a 40-bit key search with --brute-force).  Shared by extractDiskImage,
+/// which copies the volume out, and the census's read-only listing of what
+/// an image holds (applicationsInImage).
+func withDiskImageVolume<T>(_ path: String, options: IngestOptions = IngestOptions(),
                             _ body: (UnsafeMutablePointer<UInt8>, Int, String) throws -> T) throws -> (T, [String]) {
     var err = [CChar](repeating: 0, count: 256)
     var mapped: UnsafeMutableRawPointer?
@@ -793,18 +821,41 @@ func withDiskImageVolume<T>(_ path: String,
         case DISK_DC5: format = "a Disk Copy 5 compressed image"
         default: break
         }
-        guard diskimage_decode(&f, &vol, &vlen, &err, err.count) else {
-            #if os(macOS)
-            // What Blue Box can't decode, macOS's own hdiutil may.
-            if kind == DISK_UDIF, let raw = try? rawFromUDIF(path) {
-                defer { try? FileManager.default.removeItem(atPath: raw) }
-                let (result, more) = try withDiskImageVolume(raw, body)
-                return (result, ["\((path as NSString).lastPathComponent): \(cError(err)); converted with hdiutil"] + more)
+        // A ShrinkWrap-encrypted (40-bit RC4) NDIF image: decrypt with the
+        // password, or — with --brute-force — search its 40-bit key.
+        if kind == DISK_NDIF, diskimage_ndif_encrypted(&f) {
+            if let password = options.password {
+                var key = [UInt8](repeating: 0, count: 5)
+                diskimage_ndif_key(password, &key)
+                if diskimage_decode_key(&f, &key, &vol, &vlen, &err, err.count) {
+                    owned = true
+                }
             }
-            #endif
-            throw IngestError.diskImage(path, cError(err))
+            if vol == nil, options.bruteForce, let found = searchNDIFKey(&f, options: options) {
+                vol = found.vol
+                vlen = found.len
+                owned = true
+            }
+            guard vol != nil else {
+                let how = options.password != nil ? "the password did not decrypt it"
+                    : options.bruteForce ? "its 40-bit key was not found"
+                    : "give its password with --password, or search its 40-bit key with --brute-force"
+                throw IngestError.diskImage(path, "the image is encrypted (ShrinkWrap 40-bit RC4): \(how)")
+            }
+        } else {
+            guard diskimage_decode(&f, &vol, &vlen, &err, err.count) else {
+                #if os(macOS)
+                // What Blue Box can't decode, macOS's own hdiutil may.
+                if kind == DISK_UDIF, let raw = try? rawFromUDIF(path) {
+                    defer { try? FileManager.default.removeItem(atPath: raw) }
+                    let (result, more) = try withDiskImageVolume(raw, options: options, body)
+                    return (result, ["\((path as NSString).lastPathComponent): \(cError(err)); converted with hdiutil"] + more)
+                }
+                #endif
+                throw IngestError.diskImage(path, cError(err))
+            }
+            owned = true
         }
-        owned = true
     }
     defer { if owned { bb_free(vol) } }
     guard let vol else { throw IngestError.diskImage(path, "no volume (\(format))") }
@@ -883,9 +934,9 @@ func applicationsInImage(_ path: String) -> [IngestedFile] {
 /// Extract every file of the image's HFS volume into a folder named after the
 /// volume, next to the image.  Returns that folder.
 func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
-                      keep: ((String) -> Bool)? = nil) throws -> String {
+                      keep: ((String) -> Bool)? = nil, options: IngestOptions = IngestOptions()) throws -> String {
     var found = [String]()
-    let (root, more) = try withDiskImageVolume(path) { vol, vlen, format in
+    let (root, more) = try withDiskImageVolume(path, options: options) { vol, vlen, format in
         try extractMacVolume(vol, vlen, format: format, path: path, into: dir, notes: &found, keep: keep)
     }
     notes += found + more

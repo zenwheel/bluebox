@@ -1,9 +1,14 @@
 #include <dirent.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
+#include "diskcrypt.h"
+#include "diskcrypt_gpu.h"
 #include "diskimage.h"
 
 static uint64_t be64(const uint8_t *p)
@@ -322,7 +327,19 @@ static bool ndif_chunk(uint8_t type, const uint8_t *in, size_t clen, uint8_t *ds
     }
 }
 
-static bool decode_ndif(const mac_file *f, uint8_t **vol, size_t *len, char *err, size_t errlen)
+/* How ShrinkWrap's 'RSA Crypt' lays its RC4 keystream over the chunk data.
+ * The scheme (a 40-bit key = the first five bytes of MD5(password), RC4 over
+ * each chunk's stored/compressed bytes) is confirmed; whether the keystream
+ * runs on across the chunks or restarts for each is not, so decode tries
+ * both and keeps the one whose volume opens (ndif_framings). */
+#define NDIF_FRAMING_RUN 1   /* one keystream, chunk by chunk in map order */
+#define NDIF_FRAMING_CHUNK 2 /* the keystream restarts for each chunk */
+static const int ndif_framings[] = { NDIF_FRAMING_RUN, NDIF_FRAMING_CHUNK };
+
+/* key is NULL for a plain image, else the five-byte RC4 key; framing says how
+ * to lay the keystream when it isn't NULL. */
+static bool decode_ndif(const mac_file *f, const uint8_t *key, int framing, uint8_t **vol, size_t *len, char *err,
+                        size_t errlen)
 {
     size_t blen;
     const uint8_t *b = find_resource(f, 0x6263656D, &blen);
@@ -332,10 +349,12 @@ static bool decode_ndif(const mac_file *f, uint8_t **vol, size_t *len, char *err
     }
     uint32_t sectors = be32(b + 0x44);
     uint32_t nchunks = be32(b + 0x7C);
-    if (be32(b + 0x74)) { /* ShrinkWrap's 'RSA Crypt' ('Dcmp' 513) */
-        snprintf(err, errlen, "the NDIF image is encrypted (it needs its password in ShrinkWrap)");
+    if (be32(b + 0x74) && !key) { /* ShrinkWrap's 'RSA Crypt' ('Dcmp' 513) */
+        snprintf(err, errlen, "the NDIF image is encrypted (give its ShrinkWrap password with --password,"
+                              " or search its 40-bit key with --brute-force)");
         return false;
     }
+    bool encrypted = be32(b + 0x74) != 0;
     if ((size_t)0x80 + (size_t)nchunks * 12 > blen || sectors == 0 || sectors > (1u << 23)) {
         snprintf(err, errlen, "NDIF chunk table out of range");
         return false;
@@ -346,6 +365,11 @@ static bool decode_ndif(const mac_file *f, uint8_t **vol, size_t *len, char *err
         snprintf(err, errlen, "out of memory");
         return false;
     }
+    rc4_state run;
+    if (encrypted && framing == NDIF_FRAMING_RUN)
+        rc4_init(&run, key, 5);
+    uint8_t *dbuf = NULL; /* a chunk's bytes, decrypted */
+    size_t dcap = 0;
     for (uint32_t i = 0; i < nchunks; i++) {
         const uint8_t *e = b + 0x80 + i * 12;
         uint32_t start = be32(e) >> 8;
@@ -356,15 +380,41 @@ static bool decode_ndif(const mac_file *f, uint8_t **vol, size_t *len, char *err
         uint32_t next = i + 1 < nchunks ? be32(e + 12) >> 8 : sectors;
         if (next < start || next > sectors || (uint64_t)off + clen > f->data_len) {
             snprintf(err, errlen, "NDIF chunk %u out of range", i);
+            bb_free(dbuf);
             bb_free(out);
             return false;
         }
+        const uint8_t *src = f->data + off;
+        if (encrypted && clen > 0) {
+            if (clen > dcap) {
+                uint8_t *n = bb_realloc(dbuf, clen, BB_BYTES);
+                if (!n) {
+                    snprintf(err, errlen, "out of memory");
+                    bb_free(dbuf);
+                    bb_free(out);
+                    return false;
+                }
+                dbuf = n;
+                dcap = clen;
+            }
+            memcpy(dbuf, f->data + off, clen);
+            if (framing == NDIF_FRAMING_RUN) {
+                rc4_crypt(&run, dbuf, clen);
+            } else {
+                rc4_state pc;
+                rc4_init(&pc, key, 5);
+                rc4_crypt(&pc, dbuf, clen);
+            }
+            src = dbuf;
+        }
         size_t want = (size_t)(next - start) * 512;
-        if (!ndif_chunk(type, f->data + off, clen, out + (size_t)start * 512, want, err, errlen, i)) {
+        if (!ndif_chunk(type, src, clen, out + (size_t)start * 512, want, err, errlen, i)) {
+            bb_free(dbuf);
             bb_free(out);
             return false;
         }
     }
+    bb_free(dbuf);
     *vol = out;
     *len = total;
     return true;
@@ -1032,7 +1082,7 @@ bool diskimage_decode(const mac_file *f, uint8_t **vol, size_t *len, char *err, 
     size_t n = f->data_len, off = 0, plen = n;
     switch (diskimage_detect(f)) {
     case DISK_NDIF:
-        if (!decode_ndif(f, vol, len, err, errlen))
+        if (!decode_ndif(f, NULL, 0, vol, len, err, errlen))
             return false;
         volume_to_front(vol, len);
         return true;
@@ -1094,6 +1144,348 @@ bool diskimage_decode(const mac_file *f, uint8_t **vol, size_t *len, char *err, 
     memcpy(*vol, d + off, plen);
     *len = plen;
     return true;
+}
+
+/* ---------------------------------------------------------------------- */
+/* ShrinkWrap "RSA Crypt" (40-bit RC4): decryption with a password, and a
+ * key search for a forgotten one.  See diskimage.h for the policy. */
+
+bool diskimage_ndif_encrypted(const mac_file *f)
+{
+    size_t blen;
+    const uint8_t *b = find_resource(f, 0x6263656D, &blen);
+    return b && blen >= 0x80 && be32(b + 0x74) != 0;
+}
+
+void diskimage_ndif_key(const char *password, uint8_t key[5])
+{
+    uint8_t digest[16];
+    md5((const uint8_t *)password, password ? strlen(password) : 0, digest);
+    memcpy(key, digest, 5); /* the 40-bit key is the first five bytes */
+}
+
+/* Whether a decoded volume opens as a Mac one: the sure test that a key (and
+ * a framing) is right. */
+static bool volume_opens(const uint8_t *v, size_t len)
+{
+    char e[64];
+    hfs_volume *hv = hfs_open(v, len, e, sizeof e);
+    if (hv)
+        hfs_close(hv);
+    return hv != NULL;
+}
+
+/* An allocation block size: a non-zero multiple of 512, not absurdly large. */
+static bool alblksz_ok(uint32_t v) { return v != 0 && v % 512 == 0 && v <= 0x01000000; }
+/* A block size that is a power of two, 512 or more (HFS+). */
+static bool pow2_block(uint32_t v) { return v >= 512 && v <= 0x00100000 && (v & (v - 1)) == 0; }
+
+/* A cheap but very selective filter for a candidate key, before the full
+ * decode: the volume's master directory block (volume offset 0x400),
+ * decrypted, checked for an HFS, MFS or HFS+ signature and enough sane fields
+ * that a wrong key almost never passes (so the full confirm stays rare over
+ * the 2^40 space).  mdb[0..0x200) is the decrypted bytes at 0x400. */
+static bool mdb_plausible(const uint8_t *mdb)
+{
+    uint16_t sig = be16(mdb);
+    if (sig == 0x4244) { /* HFS: the volume bitmap is block 3, the allocation */
+        uint16_t vbm = be16(mdb + 0x0E);      /* block size a multiple of 512, */
+        uint32_t albksz = be32(mdb + 0x14);   /* and at least one allocation block */
+        uint16_t nmalblks = be16(mdb + 0x12);
+        return vbm == 3 && alblksz_ok(albksz) && nmalblks != 0;
+    }
+    if (sig == 0xD2D7) { /* MFS: a small directory start, a sane block size */
+        uint16_t dirst = be16(mdb + 0x0E);
+        uint32_t albksz = be32(mdb + 0x14);
+        uint16_t nmalblks = be16(mdb + 0x12);
+        return dirst >= 1 && dirst <= 64 && alblksz_ok(albksz) && nmalblks != 0;
+    }
+    if (sig == 0x482B || sig == 0x4858) { /* HFS+/HFSX: version 4/5, a power-of-two block */
+        uint16_t version = be16(mdb + 0x02);
+        uint32_t blksz = be32(mdb + 0x28);
+        return (version == 4 || version == 5) && pow2_block(blksz);
+    }
+    return false;
+}
+
+bool diskimage_decode_key(const mac_file *f, const uint8_t *key, uint8_t **vol, size_t *len, char *err, size_t errlen)
+{
+    if (diskimage_detect(f) != DISK_NDIF || !key || !diskimage_ndif_encrypted(f)) {
+        /* Not an encrypted NDIF image: the ordinary path (which fails for an
+         * encrypted image with no key, as before). */
+        if (!diskimage_decode(f, vol, len, err, errlen))
+            return false;
+        return true;
+    }
+    for (size_t k = 0; k < sizeof ndif_framings / sizeof ndif_framings[0]; k++) {
+        uint8_t *v = NULL;
+        size_t l = 0;
+        if (decode_ndif(f, key, ndif_framings[k], &v, &l, err, errlen) && volume_opens(v, l)) {
+            volume_to_front(&v, &l);
+            *vol = v;
+            *len = l;
+            return true;
+        }
+        bb_free(v);
+    }
+    snprintf(err, errlen, "the password did not decrypt the NDIF image (wrong password, or an unsupported encryption)");
+    return false;
+}
+
+/* The first encrypted chunk (map order): where its keystream starts at zero,
+ * so a candidate key can be tried against the master directory block without
+ * regard to the framing.  Returns false when the image has no usable 'bcem'. */
+typedef struct {
+    const uint8_t *data; /* f->data */
+    size_t data_len;
+    uint32_t off, clen;  /* the first chunk's ciphertext */
+    uint8_t type;
+    size_t mdb_pos;      /* keystream position of volume offset 0x400 */
+    bool stored;         /* the chunk is stored (0x02): a fast byte probe works */
+    size_t want;         /* the chunk's decompressed length (for the slow probe) */
+} ndif_probe;
+
+static bool ndif_find_probe(const mac_file *f, ndif_probe *p, char *err, size_t errlen)
+{
+    size_t blen;
+    const uint8_t *b = find_resource(f, 0x6263656D, &blen);
+    if (!b || blen < 0x80) {
+        snprintf(err, errlen, "NDIF image without a usable 'bcem' resource");
+        return false;
+    }
+    uint32_t sectors = be32(b + 0x44), nchunks = be32(b + 0x7C);
+    if ((size_t)0x80 + (size_t)nchunks * 12 > blen || sectors == 0) {
+        snprintf(err, errlen, "NDIF chunk table out of range");
+        return false;
+    }
+    for (uint32_t i = 0; i < nchunks; i++) {
+        const uint8_t *e = b + 0x80 + i * 12;
+        uint32_t start = be32(e) >> 8;
+        uint8_t type = e[3];
+        uint32_t off = be32(e + 4), clen = be32(e + 8);
+        if (type == 0xFF)
+            break;
+        if (clen == 0)
+            continue; /* a zero-fill chunk holds no keystream */
+        uint32_t next = i + 1 < nchunks ? be32(e + 12) >> 8 : sectors;
+        if (next < start || (uint64_t)off + clen > f->data_len)
+            break;
+        /* The first chunk that carries volume offset 0x400 (the MDB). */
+        size_t vstart = (size_t)start * 512, vend = (size_t)next * 512;
+        if (vstart > 0x400 || vend < 0x600)
+            return false; /* the MDB is not in the first encrypted chunk: no fast probe */
+        p->data = f->data;
+        p->data_len = f->data_len;
+        p->off = off;
+        p->clen = clen;
+        p->type = type;
+        p->want = vend - vstart;
+        p->stored = (type == 0x02);
+        p->mdb_pos = 0x400 - vstart; /* keystream offset within the chunk */
+        return true;
+    }
+    snprintf(err, errlen, "the NDIF image has no encrypted data to search");
+    return false;
+}
+
+/* Try one key against the probe; true if it is plausible (confirm with a
+ * full decode afterwards). */
+static bool ndif_probe_key(const ndif_probe *p, const uint8_t key[5])
+{
+    if (p->stored) {
+        /* Decrypt the 0x200 bytes at the MDB and look at them directly. */
+        if (p->mdb_pos + 0x200 > p->clen)
+            return false;
+        uint8_t mdb[0x200];
+        memcpy(mdb, p->data + p->off + p->mdb_pos, 0x200);
+        rc4_state st;
+        rc4_init(&st, key, 5);
+        rc4_skip(&st, p->mdb_pos);
+        rc4_crypt(&st, mdb, 0x200);
+        return mdb_plausible(mdb);
+    }
+    /* A compressed first chunk: decrypt it whole, decompress, read the MDB.
+     * Much slower, so this path is only taken when the image needs it. */
+    uint8_t *cipher = bb_malloc(p->clen, BB_BYTES);
+    uint8_t *out = bb_calloc(1, p->want, BB_BYTES);
+    if (!cipher || !out) {
+        bb_free(cipher);
+        bb_free(out);
+        return false;
+    }
+    memcpy(cipher, p->data + p->off, p->clen);
+    rc4_state st;
+    rc4_init(&st, key, 5);
+    rc4_crypt(&st, cipher, p->clen);
+    char e[64];
+    bool ok = ndif_chunk(p->type, cipher, p->clen, out, p->want, e, sizeof e, 0) && p->want >= 0x600 &&
+              mdb_plausible(out + 0x400);
+    bb_free(cipher);
+    bb_free(out);
+    return ok;
+}
+
+/* The key search, spread over threads: each tries keys counter, counter +
+ * stride, counter + 2*stride ... (stride = the thread count) up to 2^40 or
+ * max_keys, checking the shared cancel/found flags now and then. */
+typedef struct {
+    const mac_file *f; /* the image, to confirm a candidate with a full decode */
+    const ndif_probe *probe;
+    uint64_t start;  /* this thread's first counter */
+    uint64_t stride; /* the thread count */
+    uint64_t limit;  /* one past the last counter any thread tries */
+    volatile sig_atomic_t *cancel;
+    volatile sig_atomic_t *found;
+    uint8_t *found_key; /* written under found_lock when a key is found */
+    pthread_mutex_t *found_lock;
+    void (*progress)(void *ctx, unsigned long long tried); /* matches diskimage_brute.progress */
+    void *ctx;
+    uint64_t tried; /* this thread's count, reported back */
+} brute_thread;
+
+static void counter_key(uint64_t c, uint8_t key[5])
+{
+    for (int i = 0; i < 5; i++)
+        key[i] = (uint8_t)(c >> (8 * i));
+}
+
+static void *brute_worker(void *arg)
+{
+    brute_thread *t = arg;
+    uint64_t local = 0;
+    for (uint64_t c = t->start; c < t->limit; c += t->stride) {
+        if ((local & 0x3FFFF) == 0) { /* every ~256K keys: flags and progress */
+            if ((t->cancel && *t->cancel) || *t->found)
+                break;
+            if (t->progress)
+                t->progress(t->ctx, local);
+        }
+        uint8_t key[5];
+        counter_key(c, key);
+        /* The cheap filter passes the real key and, very rarely, a wrong one.
+         * Confirm with a full decode so a false positive does not stop the
+         * search; only a key whose volume opens ends it. */
+        if (ndif_probe_key(t->probe, key)) {
+            uint8_t *v = NULL;
+            size_t l = 0;
+            char e[64];
+            if (diskimage_decode_key(t->f, key, &v, &l, e, sizeof e)) {
+                bb_free(v);
+                pthread_mutex_lock(t->found_lock);
+                if (!*t->found) {
+                    memcpy(t->found_key, key, 5);
+                    *t->found = 1;
+                }
+                pthread_mutex_unlock(t->found_lock);
+                break;
+            }
+        }
+        local++;
+    }
+    t->tried = local;
+    return NULL;
+}
+
+/* The CPU key search over [lo, hi), spread across nthreads: true (and
+ * found_key set) when a worker found and confirmed a key. */
+static bool cpu_keysearch(const mac_file *f, const ndif_probe *probe, uint64_t lo, uint64_t hi, int nthreads,
+                          const diskimage_brute *bp, uint8_t found_key[5])
+{
+    volatile sig_atomic_t found = 0;
+    pthread_mutex_t found_lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_t *tids = bb_calloc((size_t)nthreads, sizeof(pthread_t), BB_BYTES);
+    brute_thread *th = bb_calloc((size_t)nthreads, sizeof(brute_thread), BB_BYTES);
+    if (!tids || !th) {
+        bb_free(tids);
+        bb_free(th);
+        return false;
+    }
+    for (int i = 0; i < nthreads; i++) {
+        th[i] = (brute_thread){ .f = f,
+                                .probe = probe,
+                                .start = lo + (uint64_t)i,
+                                .stride = (uint64_t)nthreads,
+                                .limit = hi,
+                                .cancel = bp->cancel,
+                                .found = &found,
+                                .found_key = found_key,
+                                .found_lock = &found_lock,
+                                .progress = bp->progress,
+                                .ctx = bp->ctx };
+        if (pthread_create(&tids[i], NULL, brute_worker, &th[i]) != 0) {
+            brute_worker(&th[i]); /* run this slice on the calling thread */
+            tids[i] = 0;
+        }
+    }
+    for (int i = 0; i < nthreads; i++)
+        if (tids[i])
+            pthread_join(tids[i], NULL);
+    bb_free(tids);
+    bb_free(th);
+    return found != 0;
+}
+
+int diskimage_bruteforce_ndif(const mac_file *f, const diskimage_brute *bp, uint8_t key[5], uint8_t **vol, size_t *len,
+                              char *err, size_t errlen)
+{
+    if (diskimage_detect(f) != DISK_NDIF || !diskimage_ndif_encrypted(f)) {
+        snprintf(err, errlen, "not an encrypted NDIF (ShrinkWrap) image");
+        return -1;
+    }
+    ndif_probe probe;
+    if (!ndif_find_probe(f, &probe, err, errlen))
+        return -1;
+    int nthreads = bp->threads > 0 ? bp->threads : (int)sysconf(_SC_NPROCESSORS_ONLN);
+    if (nthreads < 1)
+        nthreads = 1;
+    if (nthreads > 256)
+        nthreads = 256;
+    uint64_t space = (uint64_t)1 << 40;
+    uint64_t limit = bp->max_keys && bp->max_keys < space ? bp->max_keys : space;
+    uint8_t found_key[5] = { 0 };
+
+    /* The GPU runs the cheap filter branch-free and massively parallel; the
+     * CPU confirms each candidate it flags (a false positive does not stop
+     * the search) and takes over if no GPU is present or one fails mid-run.
+     * Only the fast stored-chunk probe has GPU code. */
+    uint64_t cpu_from = 0;
+    if (probe.stored && diskcrypt_gpu_available()) {
+        const uint8_t *pbytes = f->data + probe.off + probe.mdb_pos;
+        uint64_t batch = (uint64_t)1 << 24; /* 16M keys a dispatch */
+        uint64_t done = 0;
+        bool gpu_err = false;
+        while (done < limit) {
+            if (bp->cancel && *bp->cancel)
+                return 2;
+            uint64_t n = limit - done < batch ? limit - done : batch;
+            uint8_t cand[16 * 5];
+            int got = diskcrypt_gpu_search(pbytes, DISKCRYPT_GPU_PROBE_LEN, (uint32_t)probe.mdb_pos, done, n, cand, 16);
+            if (got < 0) { /* GPU failed here: finish the rest on the CPU */
+                gpu_err = true;
+                cpu_from = done;
+                break;
+            }
+            for (int c = 0; c < got; c++)
+                if (diskimage_decode_key(f, cand + c * 5, vol, len, err, errlen)) {
+                    memcpy(key, cand + c * 5, 5);
+                    return 1;
+                }
+            done += n;
+            if (bp->progress)
+                bp->progress(bp->ctx, n);
+        }
+        if (!gpu_err)
+            return bp->cancel && *bp->cancel ? 2 : 0;
+    }
+
+    if (cpu_keysearch(f, &probe, cpu_from, limit, nthreads, bp, found_key) &&
+        diskimage_decode_key(f, found_key, vol, len, err, errlen)) {
+        memcpy(key, found_key, 5);
+        return 1;
+    }
+    if (bp->cancel && *bp->cancel)
+        return 2;
+    return 0;
 }
 
 const char *diskimage_other_volume(const uint8_t *d, size_t n)

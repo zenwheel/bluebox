@@ -82,7 +82,9 @@ func commandSpecs(linux: Bool = linuxBuild) -> [CommandSpec] {
                         + (linux ? [] : [OptionSpec("--script", .text)]),
                     words: ["odoc", "pdoc", "oapp", "quit", "dosc"], operands: .file),
         CommandSpec("quit-all"),
-        CommandSpec("import", options: [library, OptionSpec("--force")], operands: .file),
+        CommandSpec("import", options: [library, OptionSpec("--force"), OptionSpec("--password", .text),
+                                        OptionSpec("--brute-force"), OptionSpec("--brute-force-tries", .text)],
+                    operands: .file),
         linux
             ? CommandSpec("install", options: [
                 OptionSpec("--app", .text), OptionSpec("--to", .folder), OptionSpec("--name", .text), OptionSpec("--force"),
@@ -163,6 +165,7 @@ func runOptionSpecs(linux: Bool = linuxBuild) -> [OptionSpec] {
         OptionSpec("--sound", .words(["record:", "wav:", "offline", "host"])), OptionSpec("--appleshare", .text),
         OptionSpec("--file-answer", .file),
         OptionSpec("--appearance", .words(["native", "bw", "platinum"])),
+        OptionSpec("--password", .text), OptionSpec("--brute-force"), OptionSpec("--brute-force-tries", .text),
         OptionSpec("--keys", .text), OptionSpec("--date", .text), OptionSpec("--hibernate-at", .text),
         OptionSpec("--hibernate-to", .file), OptionSpec("--then", .text), OptionSpec("--snapshot-end", .file),
         OptionSpec("--savepoint-check"),

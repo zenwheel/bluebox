@@ -1,0 +1,309 @@
+// Recovering encrypted archives and disk images (Decrypt.swift, and
+// ForkStore's MD5/RC4 and the ShrinkWrap NDIF key search).
+//
+// The archive formats (StuffIt, Compact Pro) are recovered through unar, and
+// no encrypted sample is in the corpus, so those tests cover the format
+// detection, the AES refusal and the candidate generator.  ShrinkWrap's
+// 40-bit RC4 is tested end to end against a synthetic encrypted image built
+// here with ForkStore's own HFS writer, which also exercises the parallel key
+// search.
+
+import CCore
+import ForkStore
+import Foundation
+import Testing
+@testable import BlueBoxShell
+
+// MARK: - MD5 and RC4 against the published vectors
+
+@Suite struct CryptoPrimitives {
+    func md5Hex(_ s: String) -> String {
+        var msg = Array(s.utf8)
+        var digest = [UInt8](repeating: 0, count: 16)
+        md5(&msg, msg.count, &digest)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    @Test func md5RFC1321Vectors() {
+        #expect(md5Hex("") == "d41d8cd98f00b204e9800998ecf8427e")
+        #expect(md5Hex("abc") == "900150983cd24fb0d6963f7d28e17f72")
+        #expect(md5Hex("message digest") == "f96b697d7cb7938d525a2f31aaf161d0")
+        #expect(md5Hex("abcdefghijklmnopqrstuvwxyz") == "c3fcd3d76192e4007dfb496cca67e13b")
+    }
+
+    @Test func md5SpansBlockBoundary() {
+        // 80 digits: the message + padding + length run to two 64-byte blocks
+        // (the RFC 1321 "80-digit" test vector).
+        let s = String(repeating: "1234567890", count: 8)
+        #expect(md5Hex(s) == "57edf4a22be3c955ac49da2e2107b67a")
+    }
+
+    /// RC4 keystream over zeroes is the keystream itself; checked against the
+    /// classic "Key"/"Secret" test vectors.
+    func rc4Hex(key: [UInt8], _ data: [UInt8]) -> String {
+        var st = rc4_state()
+        var k = key
+        rc4_init(&st, &k, k.count)
+        var d = data
+        rc4_crypt(&st, &d, d.count)
+        return d.map { String(format: "%02x", $0) }.joined()
+    }
+
+    @Test func rc4TestVectors() {
+        // Key "Key", plaintext "Plaintext" -> BBF316E8D940AF0AD3
+        #expect(rc4Hex(key: Array("Key".utf8), Array("Plaintext".utf8)) == "bbf316e8d940af0ad3")
+        // Key "Wiki", plaintext "pedia" -> 1021BF0420
+        #expect(rc4Hex(key: Array("Wiki".utf8), Array("pedia".utf8)) == "1021bf0420")
+    }
+
+    @Test func the40BitKeyIsTheFirstFiveMD5Bytes() {
+        var key = [UInt8](repeating: 0, count: 5)
+        diskimage_ndif_key("swordfish", &key)
+        var msg = Array("swordfish".utf8)
+        var digest = [UInt8](repeating: 0, count: 16)
+        md5(&msg, msg.count, &digest)
+        #expect(Array(key) == Array(digest.prefix(5)))
+    }
+}
+
+// MARK: - A synthetic encrypted ShrinkWrap (NDIF) image
+
+/// Build a tiny HFS volume, then wrap it as a one-chunk NDIF image whose data
+/// is RC4-encrypted with `key` and whose 'bcem' resource marks it encrypted.
+/// Returns the resource fork and the (encrypted) data fork.
+func encryptedNDIF(key: [UInt8]) -> (data: [UInt8], rsrc: [UInt8], plain: [UInt8])? {
+    // An empty 800K HFS volume.
+    var params = hfs_build_params()
+    withUnsafeMutableBytes(of: &params.name) { raw in
+        let n = Array("Secret".utf8)
+        raw[0] = UInt8(n.count)
+        for (i, b) in n.enumerated() { raw[i + 1] = b }
+    }
+    params.size = 800 * 1024
+    var out: UnsafeMutablePointer<UInt8>?
+    var err = [CChar](repeating: 0, count: 256)
+    guard hfs_build(&params, nil, 0, &out, &err, err.count), let out else { return nil }
+    defer { bb_free(out) }
+    let plain = Array(UnsafeBufferPointer(start: out, count: 800 * 1024))
+
+    // RC4-encrypt the whole volume (one stored chunk, keystream from zero).
+    var data = plain
+    var st = rc4_state()
+    var k = key
+    rc4_init(&st, &k, k.count)
+    rc4_crypt(&st, &data, data.count)
+
+    // A 'bcem' resource: sectors at 0x44, the encrypted flag at 0x74, the
+    // chunk count at 0x7C, then one stored chunk covering the volume.
+    var bcem = [UInt8](repeating: 0, count: 0x8C)
+    let sectors = UInt32(plain.count / 512)
+    func put32(_ at: Int, _ v: UInt32) { for i in 0..<4 { bcem[at + i] = UInt8(v >> (24 - 8 * i) & 0xFF) } }
+    put32(0x44, sectors)
+    put32(0x74, 1)                     // encrypted
+    put32(0x7C, 1)                     // one chunk
+    put32(0x80, 0x02)                  // start 0, type 0x02 (stored)
+    put32(0x84, 0)                     // offset 0 in the data fork
+    put32(0x88, UInt32(data.count))    // its compressed length
+    var rsrc: UnsafeMutablePointer<UInt8>?
+    var rlen = 0
+    let built = bcem.withUnsafeBufferPointer { buf -> Bool in
+        var spec = rsrc_spec(type: 0x6263656D, id: 128, name: nil, attrs: 0, data: buf.baseAddress,
+                             len: UInt32(bcem.count), name_len: 0)
+        return rsrc_build(&spec, 1, &rsrc, &rlen)
+    }
+    guard built, let rsrc else { return nil }
+    defer { bb_free(rsrc) }
+    return (data, Array(UnsafeBufferPointer(start: rsrc, count: rlen)), plain)
+}
+
+/// Run a closure with a mac_file pointing at the given forks.
+func withMacFile<T>(data: [UInt8], rsrc: [UInt8], _ body: (inout mac_file) -> T) -> T {
+    var d = data, r = rsrc
+    return d.withUnsafeMutableBufferPointer { db in
+        r.withUnsafeMutableBufferPointer { rb in
+            var f = mac_file()
+            f.data = db.baseAddress
+            f.data_len = db.count
+            f.rsrc = rb.baseAddress
+            f.rsrc_len = rb.count
+            return body(&f)
+        }
+    }
+}
+
+@Suite struct ShrinkWrapImage {
+    @Test func aPasswordDerivedKeyDecryptsTheImage() throws {
+        // The key an actual password gives, used both to encrypt and decrypt.
+        var key = [UInt8](repeating: 0, count: 5)
+        diskimage_ndif_key("dolphin", &key)
+        let img = try #require(encryptedNDIF(key: Array(key)))
+        withMacFile(data: img.data, rsrc: img.rsrc) { f in
+            #expect(diskimage_ndif_encrypted(&f))
+            var vol: UnsafeMutablePointer<UInt8>?
+            var vlen = 0
+            var err = [CChar](repeating: 0, count: 256)
+            var k = Array(key)
+            #expect(diskimage_decode_key(&f, &k, &vol, &vlen, &err, err.count))
+            defer { bb_free(vol) }
+            let got = Array(UnsafeBufferPointer(start: vol, count: vlen))
+            // The decoded volume is the original (its first 0x600 bytes, the
+            // boot blocks and MDB, are enough to be sure).
+            #expect(Array(got.prefix(0x600)) == Array(img.plain.prefix(0x600)))
+            // It opens as an HFS volume.
+            let hv = hfs_open(vol, vlen, &err, err.count)
+            #expect(hv != nil)
+            if let hv { hfs_close(hv) }
+        }
+    }
+
+    @Test func theWrongPasswordFails() throws {
+        var key = [UInt8](repeating: 0, count: 5)
+        diskimage_ndif_key("dolphin", &key)
+        let img = try #require(encryptedNDIF(key: Array(key)))
+        withMacFile(data: img.data, rsrc: img.rsrc) { f in
+            var vol: UnsafeMutablePointer<UInt8>?
+            var vlen = 0
+            var err = [CChar](repeating: 0, count: 256)
+            var wrong = [UInt8](repeating: 0, count: 5)
+            diskimage_ndif_key("whale", &wrong)
+            #expect(!diskimage_decode_key(&f, &wrong, &vol, &vlen, &err, err.count))
+            #expect(vol == nil)
+        }
+    }
+
+    @Test func theKeySearchFindsAKeyInRange() throws {
+        // A low-valued key so a tiny bounded search reaches it: counter 7 ->
+        // key bytes {7,0,0,0,0} (little-endian).
+        let key: [UInt8] = [7, 0, 0, 0, 0]
+        let img = try #require(encryptedNDIF(key: key))
+        withMacFile(data: img.data, rsrc: img.rsrc) { f in
+            var params = diskimage_brute()
+            params.max_keys = 1024 // far below 2^40: the test must not run the whole space
+            params.threads = 2
+            var found = [UInt8](repeating: 0, count: 5)
+            var vol: UnsafeMutablePointer<UInt8>?
+            var vlen = 0
+            var err = [CChar](repeating: 0, count: 256)
+            let r = diskimage_bruteforce_ndif(&f, &params, &found, &vol, &vlen, &err, err.count)
+            defer { bb_free(vol) }
+            #expect(r == 1)
+            #expect(Array(found) == key)
+            #expect(vlen == img.plain.count)
+        }
+    }
+
+    @Test func theKeySearchScansPastCheapFilterFalsePositives() throws {
+        // A key well into the space, found across several threads: the search
+        // must scan the whole span, so a cheap-filter false positive (which a
+        // weak filter would hit before this counter) does not stop it short.
+        let counter: UInt64 = 40_000
+        var key = [UInt8](repeating: 0, count: 5)
+        for i in 0..<5 { key[i] = UInt8(counter >> (8 * UInt64(i)) & 0xFF) }
+        let img = try #require(encryptedNDIF(key: key))
+        withMacFile(data: img.data, rsrc: img.rsrc) { f in
+            var params = diskimage_brute()
+            params.max_keys = 200_000
+            params.threads = 4
+            var found = [UInt8](repeating: 0, count: 5)
+            var vol: UnsafeMutablePointer<UInt8>?
+            var vlen = 0
+            var err = [CChar](repeating: 0, count: 256)
+            let r = diskimage_bruteforce_ndif(&f, &params, &found, &vol, &vlen, &err, err.count)
+            defer { bb_free(vol) }
+            #expect(r == 1)
+            #expect(Array(found) == key)
+        }
+    }
+
+    @Test func theGPUFilterMatchesWhenAvailable() throws {
+        // Where a GPU is present, its cheap filter must flag the real key and
+        // nothing when it is out of range (the end-to-end search tests above
+        // already run on the GPU here, since it is chosen automatically).
+        guard diskcrypt_gpu_available() else { return } // no GPU: the CPU path covers it
+        let counter: UInt64 = 12345
+        var key = [UInt8](repeating: 0, count: 5)
+        for i in 0..<5 { key[i] = UInt8(counter >> (8 * UInt64(i)) & 0xFF) }
+        let img = try #require(encryptedNDIF(key: key))
+        // One stored chunk at volume 0: the MDB probe is the keystream at 0x400.
+        var probe = Array(img.data[0x400..<(0x400 + 0x30)])
+        var out = [UInt8](repeating: 0, count: 16 * 5)
+        let hit = diskcrypt_gpu_search(&probe, 0x30, 0x400, 0, 20000, &out, 16)
+        #expect(hit >= 1)
+        #expect(Array(out[0..<5]) == key)
+        let miss = diskcrypt_gpu_search(&probe, 0x30, 0x400, 20000, 20000, &out, 16)
+        #expect(miss == 0)
+    }
+
+    @Test func theKeySearchStopsAtItsBound() throws {
+        // A key outside the bound is not found (0 returned, not a false hit).
+        let key: [UInt8] = [200, 0, 0, 0, 0] // counter 200
+        let img = try #require(encryptedNDIF(key: key))
+        withMacFile(data: img.data, rsrc: img.rsrc) { f in
+            var params = diskimage_brute()
+            params.max_keys = 32 // stops well before counter 200
+            params.threads = 1
+            var found = [UInt8](repeating: 0, count: 5)
+            var vol: UnsafeMutablePointer<UInt8>?
+            var vlen = 0
+            var err = [CChar](repeating: 0, count: 256)
+            let r = diskimage_bruteforce_ndif(&f, &params, &found, &vol, &vlen, &err, err.count)
+            defer { bb_free(vol) }
+            #expect(r == 0)
+            #expect(vol == nil)
+        }
+    }
+}
+
+// MARK: - Archive format detection and the candidate generator
+
+@Suite struct ArchiveEncryption {
+    @Test func stuffItXIsDetectedAndNeverSearched() {
+        // The .sitx magic alone, so AES is refused even without lsar.
+        let dir = NSTemporaryDirectory() + "bb-sitx-\(UUID().uuidString)"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let path = dir + "/Archive.sitx"
+        var bytes = Array("StuffIt!".utf8) + [0xA1, 0x0A]
+        bytes += [UInt8](repeating: 0, count: 64)
+        _ = FileManager.default.createFile(atPath: path, contents: Data(bytes))
+        #expect(archiveEncryption(path) == .stuffItX)
+        #expect(!EncryptedKind.stuffItX.searchable)
+    }
+
+    @Test func weakKindsAreSearchable() {
+        #expect(EncryptedKind.compactPro.searchable)
+        #expect(EncryptedKind.stuffItClassic.searchable)
+        #expect(EncryptedKind.ndifImage.searchable)
+        #expect(!EncryptedKind.none.searchable)
+    }
+
+    @Test func candidatesAreCommonFirstThenPinsThenShort() {
+        let c = passwordCandidates(limit: 200)
+        #expect(c.count == 200)
+        #expect(c.first == "password")
+        #expect(c.contains("42"))       // a numeric PIN, after the dictionary
+        #expect(c.contains("letmein"))  // a dictionary word
+        // No duplicates.
+        #expect(Set(c).count == c.count)
+        // A larger bound reaches short lowercase strings.
+        let big = passwordCandidates(limit: 2_000_000)
+        #expect(big.contains("abcd"))
+    }
+
+    /// The search returns the password a (stubbed) verifier accepts, and stops
+    /// without one when none matches, respecting cancellation.
+    @Test func searchFindsAStubbedPassword() {
+        var opts = IngestOptions()
+        opts.bruteForce = true
+        opts.quiet = true
+        opts.bruteTries = 5000
+        let found = searchArchivePassword("/x.cpt", kind: .compactPro, options: opts,
+                                          verify: { _, pw in pw == "letmein" })
+        #expect(found == "letmein")
+        let miss = searchArchivePassword("/x.cpt", kind: .compactPro, options: opts,
+                                         verify: { _, _ in false })
+        #expect(miss == nil)
+        // A sound cipher is never searched.
+        #expect(searchArchivePassword("/x.sitx", kind: .stuffItX, options: opts, verify: { _, _ in true }) == nil)
+    }
+}

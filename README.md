@@ -623,6 +623,7 @@ the library (`~/Library/Application Support/Blue Box/Library`, or set
 
 ```sh
 bluebox import "SimpleText.sit"     # .sit .sea .cpt .hqx .bin .zip, disk images (.img .dsk .dc42 .iso .toast .hfs .cdr .dmg .smi), any of them .gz or .bz2
+bluebox import --password hunter2 "Secret.sit"   # an encrypted archive or ShrinkWrap image
 bluebox apps                        # list what's in the library
 ```
 
@@ -644,9 +645,36 @@ by what they say of themselves; a part missing is named. A Lisa's disk
 (the Office System's, the Pascal Workshop's) has its files copied out as
 plain data, to read: only the first ten runs of a file's blocks are found
 without the disk's tags, which images seldom keep, and a file cut short is
-named. What is not read is said: an encrypted ShrinkWrap image, and a disk
-of another computer's (an MS-DOS or Apple II disk) is named for what it
-is.
+named. What is not read is said: a disk of another computer's (an MS-DOS or
+Apple II disk) is named for what it is.
+
+Encrypted archives and images are read with their password. `--password`
+gives it on the command line; otherwise, at a terminal, Blue Box asks for it
+(a blank line skips, extracting whatever is not encrypted). A headless run
+with no password does not block: it extracts an archive's unencrypted members
+with a note, and fails a wholly-encrypted image with a clear message.
+
+```sh
+bluebox import --password hunter2 "Protected.cpt"   # Compact Pro, StuffIt, or a ShrinkWrap .img
+bluebox run --password hunter2 "Protected.sit"      # run imports first, so --password works here too
+```
+
+For your own archives whose password you have forgotten, `--brute-force`
+searches for it — but only for the genuinely weak formats, and never on the
+default path:
+
+- **Compact Pro** (`.cpt`) and **classic StuffIt** (`.sit` through StuffIt 5):
+  a short dictionary-and-digits-and-letters search, verified with `unar`.
+- **ShrinkWrap** `.img`/`.smi` images ("RSA Crypt"): a direct search of the
+  40-bit RC4 key, with a disk's own HFS structure as the known plaintext. The
+  key is 40 bits whatever the password, so the search is 2^40 keys — it runs
+  on the GPU where one is present (Metal on macOS, an OpenGL compute shader on
+  Linux) and otherwise on every processor, shows its progress, and stops on
+  Ctrl-C.
+
+`--brute-force-tries N` bounds how many passwords (or, for an image, keys) it
+tries. StuffIt X (`.sitx`) uses real AES: it is refused with a message rather
+than searched, because a search there would be futile.
 
 `bluebox apps` also looks inside any disk image left in the library as a
 file (a raw floppy, a Disk Copy image) and lists it when it holds a
