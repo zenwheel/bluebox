@@ -628,6 +628,11 @@ named. What is not read is said: an encrypted ShrinkWrap image, and a disk
 of another computer's (an MS-DOS or Apple II disk) is named for what it
 is.
 
+`bluebox apps` also looks inside any disk image left in the library as a
+file (a raw floppy, a Disk Copy image) and lists it when it holds a
+program, reading it the same way; `bluebox run` on that image then starts
+the program on it, offering a choice when it holds several.
+
 Then run an application by name or path:
 
 ```sh

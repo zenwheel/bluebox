@@ -109,6 +109,106 @@ func binHex(name: String, type: String, creator: String, data: [UInt8], rsrc: [U
     }
 }
 
+/// A resource fork holding one CODE resource (a 68k program's smallest),
+/// for a synthetic application.
+private func codeFork() -> [UInt8] {
+    var spec = rsrc_spec(type: fourCCValue("CODE"), id: 1, name: nil, attrs: 0,
+                         data: nil, len: 4, name_len: 0)
+    var fork: UnsafeMutablePointer<UInt8>?
+    var len = 0
+    let built = [UInt8]([0x70, 0x00, 0x4E, 0x75]).withUnsafeBufferPointer { buf -> Bool in
+        spec.data = buf.baseAddress
+        return rsrc_build(&spec, 1, &fork, &len)
+    }
+    guard built, let fork else { return [] }
+    defer { bb_free(fork) }
+    return Array(UnsafeBufferPointer(start: fork, count: len))
+}
+
+/// A bare HFS volume (ForkStore's hfs_build) holding the given files in the
+/// root folder, each type/creator/data/rsrc as named.
+private func hfsImage(name: String, files: [(name: String, type: String, creator: String, rsrc: [UInt8])]) -> [UInt8]? {
+    var entries = [hfs_build_entry](repeating: hfs_build_entry(), count: files.count)
+    var buffers: [UnsafeMutablePointer<UInt8>] = []
+    defer { buffers.forEach { $0.deallocate() } }
+    for (i, f) in files.enumerated() {
+        entries[i].cnid = UInt32(16 + i)
+        entries[i].parent = 2
+        withUnsafeMutableBytes(of: &entries[i].name) { n in
+            let b = Array(f.name.utf8); n[0] = UInt8(b.count)
+            for (k, c) in b.enumerated() { n[1 + k] = c }
+        }
+        withUnsafeMutableBytes(of: &entries[i].finder_info) { fi in
+            for (k, c) in Array((f.type + f.creator).utf8).enumerated() { fi[k] = c }
+        }
+        if !f.rsrc.isEmpty {
+            let p = UnsafeMutablePointer<UInt8>.allocate(capacity: f.rsrc.count)
+            p.initialize(from: f.rsrc, count: f.rsrc.count)
+            buffers.append(p)
+            entries[i].rsrc = UnsafePointer(p)
+            entries[i].rsrc_len = UInt32(f.rsrc.count)
+        }
+        entries[i].create_date = 0xB000_0000
+        entries[i].modify_date = 0xB000_0001
+    }
+    var p = hfs_build_params()
+    withUnsafeMutableBytes(of: &p.name) { n in
+        let b = Array(name.utf8); n[0] = UInt8(b.count)
+        for (k, c) in b.enumerated() { n[1 + k] = c }
+    }
+    p.size = 800 * 1024
+    var out: UnsafeMutablePointer<UInt8>?
+    var err = [CChar](repeating: 0, count: 256)
+    guard hfs_build(&p, entries, entries.count, &out, &err, err.count), let out else { return nil }
+    defer { bb_free(out) }
+    return Array(UnsafeBufferPointer(start: out, count: Int(p.size)))
+}
+
+/// The census reads a disk image sitting in the library as a file and lists
+/// the applications inside it, so the walk can run them (applicationsInImage
+/// / `bluebox apps`).  A raw HFS floppy with an application and a plain
+/// document: only the application is found, named by its path in the volume;
+/// a document, an applicationless image, and a folder with no image are not.
+@Suite struct ProgramsInsideDiskImages {
+    @Test func anApplicationOnAFloppyIsFound() throws {
+        let folder = NSTemporaryDirectory() + "bluebox-image-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        let fork = codeFork()
+        try #require(!fork.isEmpty)
+        let image = try #require(hfsImage(name: "Floppy", files: [
+            ("The Program", "APPL", "BBap", fork),
+            ("Read Me", "TEXT", "ttxt", []),
+        ]))
+        let path = folder + "/Disk.image"
+        try Data(image).write(to: URL(fileURLWithPath: path))
+
+        let apps = applicationsInImage(path)
+        try #require(apps.count == 1)
+        #expect(apps[0].isApplication && apps[0].creator == fourCCValue("BBap"))
+        #expect(apps[0].hasCODE && !apps[0].hasCfrg)
+        #expect(apps[0].path == "The Program")
+    }
+
+    @Test func anImageWithNoApplicationFindsNothing() throws {
+        let folder = NSTemporaryDirectory() + "bluebox-image-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        // A typed APPL with no code (a data file) is not a program.
+        let image = try #require(hfsImage(name: "Art", files: [
+            ("Picture", "PNTG", "MPNT", []),
+            ("Stub", "APPL", "BBap", []),
+        ]))
+        let path = folder + "/Art.img"
+        try Data(image).write(to: URL(fileURLWithPath: path))
+        #expect(applicationsInImage(path).isEmpty)
+        // A file that is not an image at all is read as holding nothing.
+        let notImage = folder + "/plain.image"
+        try Data("not a disk image".utf8).write(to: URL(fileURLWithPath: notImage))
+        #expect(applicationsInImage(notImage).isEmpty)
+    }
+}
+
 /// What the library lists as programs: a file with an application's or the
 /// Finder's type and no code (a volume's old Desktop file is 'FNDR'/'ERIK')
 /// is not one, and a Finder with code is.

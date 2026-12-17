@@ -2838,6 +2838,27 @@ func appsCommand(_ args: [String]) {
             print("\(a.architecture.padding(8)) \(fourCCString(a.creator))  \(label)\(rel)")
             any = true
         }
+        // Programs inside disk images that sit in the library as files (a
+        // raw floppy or Disk Copy image: not a self-mounting one, which is
+        // itself an application already listed above).  The image is read
+        // with Blue Box's own image reading and listed when it holds a
+        // program, so the walk runs it as one line: `bluebox run <image>`
+        // mounts it and runs the application, or --app picks one of several.
+        for rel in walkFiles(root) {
+            let name = (rel as NSString).lastPathComponent
+            if name.hasPrefix(".") { continue }
+            if rel.hasPrefix("System Folder/") { continue }
+            guard diskExtensions.contains((rel as NSString).pathExtension.lowercased()) else { continue }
+            let path = root + "/" + rel
+            guard classify(path) == .diskImage else { continue }
+            // A self-mounting image is an application: already listed.
+            if summarise(path, sidecar: FileManager.default.fileExists(atPath: sidecarPath(path)))?.isApplication == true {
+                continue
+            }
+            guard let first = applicationsInImage(path).first(where: { $0.hasCODE || $0.hasCfrg }) else { continue }
+            print("\(first.architecture.padding(8)) \(fourCCString(first.creator))  \(label)\(rel)")
+            any = true
+        }
     }
     if !any { print("no applications in \(library)") }
 }

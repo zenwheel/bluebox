@@ -174,8 +174,8 @@ private func readPrefix(_ path: String, _ n: Int = 2048) -> [UInt8] {
 /// Baron.dsk): the signature alone is too weak for a file of any name.
 private func looksLikeMFS(_ b: [UInt8]) -> Bool { b.count >= 1026 && b[1024] == 0xD2 && b[1025] == 0xD7 }
 
-private let diskExtensions: Set<String> = ["img", "image", "dsk", "dc42", "iso", "toast", "hfs", "cdr", "disk", "dmg",
-                                            "smi", "dart"]
+let diskExtensions: Set<String> = ["img", "image", "dsk", "dc42", "iso", "toast", "hfs", "cdr", "disk", "dmg",
+                                   "smi", "dart"]
 
 /// A DART image: its header, and its blocks' lengths adding up to the file.
 private func looksLikeDART(_ path: String, _ prefix: [UInt8]) -> Bool {
@@ -739,12 +739,16 @@ private func rawFromUDIF(_ path: String) throws -> String {
 
 /// The volume of a disk image as a folder in dir; only the files whose path
 /// in the volume ("System Folder/Fonts/Chicago") `keep` accepts, if given.
-func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
-                      keep: ((String) -> Bool)? = nil) throws -> String {
+/// Decode a disk image to its volume bytes and run `body` on them, with any
+/// notes it made (the hdiutil conversion below).  A raw image (a bare
+/// volume, or behind a partition map) is read where it lies, mapped from the
+/// file — a CD or hard disk image can be gigabytes — and other kinds are
+/// decoded into memory; `format` names the kind for messages.  Shared by
+/// extractDiskImage, which copies the volume out, and the census's
+/// read-only listing of what an image holds (applicationsInImage).
+func withDiskImageVolume<T>(_ path: String,
+                            _ body: (UnsafeMutablePointer<UInt8>, Int, String) throws -> T) throws -> (T, [String]) {
     var err = [CChar](repeating: 0, count: 256)
-    // A raw image (a bare volume, or behind a partition map) is read where
-    // it lies, mapped from the file: a CD or hard disk image can be
-    // gigabytes.  Other kinds are decoded into memory.
     var mapped: UnsafeMutableRawPointer?
     var mappedLen = 0
     defer { if let mapped { munmap(mapped, mappedLen) } }
@@ -794,8 +798,8 @@ func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
             // What Blue Box can't decode, macOS's own hdiutil may.
             if kind == DISK_UDIF, let raw = try? rawFromUDIF(path) {
                 defer { try? FileManager.default.removeItem(atPath: raw) }
-                notes.append("\((path as NSString).lastPathComponent): \(cError(err)); converted with hdiutil")
-                return try extractDiskImage(raw, into: dir, notes: &notes, keep: keep)
+                let (result, more) = try withDiskImageVolume(raw, body)
+                return (result, ["\((path as NSString).lastPathComponent): \(cError(err)); converted with hdiutil"] + more)
             }
             #endif
             throw IngestError.diskImage(path, cError(err))
@@ -803,13 +807,105 @@ func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
         owned = true
     }
     defer { if owned { bb_free(vol) } }
+    guard let vol else { throw IngestError.diskImage(path, "no volume (\(format))") }
+    return (try body(vol, vlen, format), [])
+}
+
+/// The launchable applications inside a disk image, read with Blue Box's own
+/// image reading without writing anything to disk (the volume's catalog and
+/// each application's resource fork): the type, creator, architecture and
+/// path inside the volume of every file that is an application (or a Finder)
+/// with code.  Empty if the image can't be read, isn't a Mac HFS volume, or
+/// holds no such program.
+func applicationsInImage(_ path: String) -> [IngestedFile] {
+    (try? withDiskImageVolume(path) { vol, vlen, _ -> [IngestedFile] in
+        var err = [CChar](repeating: 0, count: 256)
+        guard let v = hfs_open(vol, vlen, &err, err.count) else { return [] }
+        defer { hfs_close(v) }
+        var entries: UnsafeMutablePointer<hfs_entry>?
+        var count = 0
+        guard hfs_list(v, &entries, &count, &err, err.count), let entries else { return [] }
+        defer { bb_free(entries) }
+        let list = UnsafeBufferPointer(start: entries, count: count)
+        // Each entry's name and parent, to name an application by its path
+        // inside the volume (what `bluebox run --app` takes to tell apart
+        // applications of the same name).
+        var names = [UInt32: String](minimumCapacity: count)
+        var parents = [UInt32: UInt32](minimumCapacity: count)
+        for e in list {
+            var ent = e
+            names[ent.cnid] = withUnsafeBytes(of: &ent.name) { macRoman(Array($0[1..<(1 + Int($0[0]))])) }
+            parents[ent.cnid] = ent.parent
+        }
+        func inside(_ cnid: UInt32) -> String {
+            var parts = [String](), id = cnid, hops = 0
+            while let nm = names[id], let p = parents[id], hops < 64 {
+                parts.append(nm)
+                if p <= 2 { break } // the root folder (CNID 2) is the volume itself
+                id = p
+                hops += 1
+            }
+            return parts.reversed().joined(separator: "/")
+        }
+        let appl = fourCCValue("APPL"), fndr = fourCCValue("FNDR")
+        let code = fourCCValue("CODE"), cfrg = fourCCValue("cfrg")
+        var out = [IngestedFile]()
+        for e in list where !e.is_dir {
+            var ent = e
+            let (type, creator): (UInt32, UInt32) = withUnsafeBytes(of: &ent.finder_info) { raw in
+                func be32(_ at: Int) -> UInt32 {
+                    (UInt32(raw[at]) << 24) | (UInt32(raw[at + 1]) << 16) | (UInt32(raw[at + 2]) << 8) | UInt32(raw[at + 3])
+                }
+                return (be32(0), be32(4))
+            }
+            guard (type == appl || type == fndr) && ent.rsrc_len > 0 else { continue }
+            // Code only when the resource fork holds a CODE (68k) or cfrg
+            // (PowerPC) resource, which `bluebox run` needs to launch it.
+            var buf: UnsafeMutablePointer<UInt8>?
+            var len = 0
+            guard hfs_read_fork(v, &ent, true, &buf, &len, &err, err.count), let buf else { continue }
+            defer { bb_free(buf) }
+            var idx = rsrc_index()
+            guard rsrc_parse(buf, len, &idx, &err, err.count) else { continue }
+            defer { rsrc_index_free(&idx) }
+            let types = UnsafeBufferPointer(start: idx.entries, count: idx.count)
+            let hasCODE = types.contains { $0.type == code }
+            let hasCfrg = types.contains { $0.type == cfrg }
+            guard hasCODE || hasCfrg else { continue }
+            out.append(IngestedFile(path: inside(ent.cnid), type: type, creator: creator,
+                                    dataSize: Int(ent.data_len), rsrcSize: Int(ent.rsrc_len),
+                                    hasCODE: hasCODE, hasCfrg: hasCfrg))
+        }
+        return out
+    })?.0 ?? []
+}
+
+/// Extract every file of the image's HFS volume into a folder named after the
+/// volume, next to the image.  Returns that folder.
+func extractDiskImage(_ path: String, into dir: String, notes: inout [String],
+                      keep: ((String) -> Bool)? = nil) throws -> String {
+    var found = [String]()
+    let (root, more) = try withDiskImageVolume(path) { vol, vlen, format in
+        try extractMacVolume(vol, vlen, format: format, path: path, into: dir, notes: &found, keep: keep)
+    }
+    notes += found + more
+    return root
+}
+
+/// Copy a decoded Mac volume's files into a folder named after the volume,
+/// under `dir` (next to the image).  Returns that folder; a Lisa or other
+/// non-Mac volume is copied out as data or reported.
+private func extractMacVolume(_ vol: UnsafeMutablePointer<UInt8>, _ vlen: Int, format: String,
+                              path: String, into dir: String, notes: inout [String],
+                              keep: ((String) -> Bool)?) throws -> String {
+    var err = [CChar](repeating: 0, count: 256)
     // What was read, with what it held: a report then says which kind of
     // image a volume didn't come out of, and whether there was anything.
     guard let v = hfs_open(vol, vlen, &err, err.count) else {
         let empty = vlen >= 1536 && UnsafeBufferPointer(start: vol, count: 1536).allSatisfy { $0 == 0 }
         // A disk of another computer's (the PC disks of Apple's Windows
         // software, an Apple II's) is named for what it is.
-        if let vol, let root = try extractLisaVolume(vol, vlen, path: path, into: dir, format: format,
+        if let root = try extractLisaVolume(vol, vlen, path: path, into: dir, format: format,
                                                     notes: &notes, keep: keep) {
             return root
         }
