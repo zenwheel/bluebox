@@ -652,6 +652,189 @@ extension BlueBox {
             #expect(bad == 0, "\(off): \(bad) of 8000 differ")
         }
 
+        /// A block keeps the vector registers it uses in host registers (the
+        /// q registers of pinned doubles it doesn't use): random vector
+        /// blocks match the interpreter with as many as it can have, and
+        /// with only one, two or three (registers given back and taken
+        /// again within a block), and with none.
+        @Test(arguments: [-1, 0, 1, 2, 3])
+        func jitWithEachNumberOfVectorRegisters(_ n: Int32) {
+            guard ppc_jit_available() else { return }
+            bootMachine()
+            let was = ppc_jit_vector_registers(n)
+            defer { _ = ppc_jit_vector_registers(was) }
+            var why = [CChar](repeating: 0, count: 2048)
+            let bad = ppc_jit_selftest_vec(0x5EED_0B17 &+ UInt32(bitPattern: n), 5000, Self.codeAt, 0x6000_0000, &why,
+                                           Int32(why.count))
+            #expect(bad == 0, "\(n) registers: \(bad) mismatches; first: \(String(cString: why))")
+        }
+
+        /// The vector registers a block holds go back to the ppc_cpu, and the
+        /// pinned doubles whose host registers held them come back, wherever
+        /// anything else looks: at a chained exit to a block using those
+        /// doubles, around a store's helper (the store watch) and stvx's,
+        /// before an instruction the interpreter runs (mfspr VRSAVE,
+        /// vexptefp), and on leaving early after a store over code ahead.
+        /// A block looping to itself keeps them from round to round: the same
+        /// around helpers and interpreted instructions inside the loop, when
+        /// a round writes over the loop's own code or icbi drops it, when the
+        /// loop uses more registers than there are host registers, and when
+        /// the instruction count runs out partway.  Each program from the
+        /// same state under the interpreter and the JIT, with as many vector
+        /// registers as it can hold, eight, one and none.
+        @Test func vectorRegistersHandedBackAtBlockEdgesAndHelperCalls() {
+            guard ppc_jit_available() else { return }
+            bootMachine()
+            ppc_altivec = true
+            let base = Self.codeAt + 0x8000, area = Self.data
+            let wasLo = g_watch_lo, wasLen = g_watch_len, wasFn = g_watch_fn
+            g_watch_fn = { _, _ in }
+            defer {
+                g_watch_lo = wasLo
+                g_watch_len = wasLen
+                g_watch_fn = wasFn
+            }
+            func fp(_ xo: UInt32, _ d: UInt32, _ a: UInt32, _ b: UInt32, _ c: UInt32 = 0) -> UInt32 {
+                63 << 26 | d << 21 | a << 16 | b << 11 | c << 6 | xo << 1
+            }
+            let vadduwm = { (d: UInt32, a: UInt32, b: UInt32) in Self.vx(128, d, a, b) }
+            let bdnz = { (back: Int32) in 0x4200_0000 | UInt32(bitPattern: -4 * back) & 0xFFFC }
+            let programs: [(String, [UInt32])] = [
+                ("a loop chained to itself, then a block with the doubles", [
+                    0x38C0_0004, 0x7CC9_03A6,                 // li r6,4; mtctr r6
+                    fp(21, 0, 0, 1),                          // fadd f0,f0,f1
+                    vadduwm(1, 1, 2),
+                    Self.vx(1220, 3, 3, 1),                   // vxor v3,v3,v1
+                    Self.va(46, 4, 4, 6, 5),                  // vmaddfp v4,v4,v5,v6
+                    fp(25, 24, 24, 0, 2),                     // fmul f24,f24,f2
+                    Self.vx(588, 7, 3, 1),                    // vsplth v7,v1,3
+                    Self.vx(64, 9, 7, 3),                     // vadduhm v9,v7,v3
+                    0x4200_FFE4,                              // bdnz the fadd
+                    vadduwm(8, 4, 7), fp(21, 3, 0, 24), fp(21, 5, 5, 3),
+                    Self.vx(1028, 10, 9, 8),                  // vand v10,v9,v8
+                    PPC_NATIVE_OP,
+                ]),
+                ("helper calls inside a block", [
+                    vadduwm(1, 1, 2),
+                    0x90E4_0000,                              // stw r7,0(r4): watched
+                    Self.vx(1220, 3, 1, 2),
+                    0x7D00_42A6,                              // mfspr r8,VRSAVE
+                    Self.vx(1152, 4, 3, 1),                   // vsubuwm v4,v3,v1
+                    Self.vx(394, 5, 0, 4),                    // vexptefp v5,v4
+                    Self.vx(1156, 6, 5, 1),                   // vor v6,v5,v1
+                    Self.x31(231, 6, 4, 9),                   // stvx v6,r4,r9: watched
+                    Self.vx(1028, 11, 6, 3),
+                    Self.vx(64, 12, 11, 6),
+                    PPC_NATIVE_OP,
+                ]),
+                ("a store over the code ahead", [
+                    vadduwm(1, 1, 2),
+                    Self.vx(64, 13, 1, 2),
+                    0x90EA_0010,                              // stw r7,16(r10): the vor below
+                    Self.vx(1220, 3, 1, 13),
+                    Self.vx(1156, 9, 1, 1),                   // vor v9,v1,v1 (written over)
+                    vadduwm(14, 9, 3),
+                    PPC_NATIVE_OP,
+                ]),
+                ("helper calls inside a loop of one block", [
+                    0x38C0_0005, 0x7CC9_03A6,                 // li r6,5; mtctr r6
+                    vadduwm(1, 1, 2),
+                    0x90E4_0000,                              // stw r7,0(r4): watched
+                    Self.vx(394, 5, 0, 1),                    // vexptefp v5,v1
+                    0x7D00_42A6,                              // mfspr r8,VRSAVE
+                    Self.vx(1156, 6, 5, 1),                   // vor v6,v5,v1
+                    Self.x31(231, 6, 4, 9),                   // stvx v6,r4,r9: watched
+                    Self.vx(588, 7, 3, 1),                    // vsplth v7,v1,3
+                    Self.vx(1220, 3, 3, 6),                   // vxor v3,v3,v6
+                    Self.vx(64, 9, 7, 3),                     // vadduhm v9,v7,v3
+                    bdnz(9),
+                    fp(21, 5, 0, 24), fp(21, 7, 7, 25),       // the doubles the loop's registers were in
+                    Self.vx(1028, 10, 9, 8),
+                    PPC_NATIVE_OP,
+                ]),
+                ("a loop writing over its own code", [
+                    0x38C0_0004, 0x7CC9_03A6,                 // li r6,4; mtctr r6
+                    vadduwm(1, 1, 2),                         // (becomes vsubuwm v9,v1,v2)
+                    Self.vx(64, 13, 1, 2),
+                    0x90EA_0008,                              // stw r7,8(r10): the vadduwm above
+                    Self.vx(1220, 3, 1, 13),
+                    bdnz(4),
+                    PPC_NATIVE_OP,
+                ]),
+                ("a loop dropping itself with icbi", [
+                    0x38C0_0003, 0x7CC9_03A6,                 // li r6,3; mtctr r6
+                    vadduwm(1, 1, 2),
+                    Self.x31(982, 0, 0, 10),                  // icbi r0,r10
+                    Self.vx(1220, 3, 3, 1),
+                    bdnz(3),
+                    PPC_NATIVE_OP,
+                ]),
+                ("a loop of more registers than host registers, the count running out", [
+                    0x38C0_00C8, 0x7CC9_03A6,                 // li r6,200; mtctr r6
+                    vadduwm(1, 1, 2), vadduwm(3, 3, 4), vadduwm(5, 5, 6), vadduwm(7, 7, 8),
+                    vadduwm(9, 9, 10), vadduwm(11, 11, 12),
+                    Self.vx(1220, 13, 1, 3),                  // vxor v13,v1,v3
+                    Self.vx(64, 14, 5, 7),                    // vadduhm v14,v5,v7
+                    Self.vx(1220, 15, 9, 11),
+                    Self.vx(2, 16, 13, 15),                   // vmaxub v16,v13,v15
+                    Self.vx(1156, 2, 16, 14),                 // vor v2,v16,v14
+                    bdnz(11),
+                    PPC_NATIVE_OP,
+                ]),
+            ]
+            var start = Self.cpu()
+            start.native = { c, _ in c?.pointee.halted = true }
+            var s: UInt32 = 0xC0FF_EE11
+            func rnd() -> UInt32 {
+                s ^= s << 13
+                s ^= s >> 17
+                s ^= s << 5
+                return s
+            }
+            for v in 0..<32 { Self.setV(&start, v, Self.words((0..<4).map { _ in 0x3F80_0000 &+ (rnd() & 0x00FF_FFFF) })) }
+            withUnsafeMutableBytes(of: &start.fpr) { p in
+                for i in 0..<32 { p.storeBytes(of: (1.5 + Double(i) / 7).bitPattern, toByteOffset: 8 * i, as: UInt64.self) }
+            }
+            Self.setR(&start, 4, area)
+            Self.setR(&start, 7, Self.vx(1152, 9, 1, 2)) // vsubuwm v9,v1,v2
+            Self.setR(&start, 9, 0x40)
+            Self.setR(&start, 10, base)
+            for limit: Int32 in [-1, 8, 1, 0] {
+                let was = ppc_jit_vector_registers(limit)
+                defer { _ = ppc_jit_vector_registers(was) }
+                for (name, code) in programs {
+                    var results: [ppc_cpu] = []
+                    var memory: [[UInt8]] = []
+                    for jit in [false, true] {
+                        ppc_jit_flush()
+                        for (i, w) in code.enumerated() { wr32(base + UInt32(i * 4), w) }
+                        for i in 0..<0x100 { wr8(area + UInt32(i), 0) }
+                        g_watch_lo = area
+                        g_watch_len = 0x100
+                        ppc_jit_enable(jit, nil, nil)
+                        var c = start
+                        c.pc = base
+                        _ = ppc_run(&c, 1000)
+                        ppc_jit_enable(false, nil, nil)
+                        results.append(c)
+                        memory.append((0..<0x100).map { rd8(area + UInt32($0)) })
+                    }
+                    let (i, j) = (results[0], results[1])
+                    let ends = !name.hasSuffix("running out")
+                    #expect(i.halted == ends && j.halted == ends && i.pc == j.pc, "\(name), \(limit): ran to the end or not")
+                    for v in 0..<32 {
+                        #expect(Self.getV(i, v) == Self.getV(j, v), "\(name), \(limit): v\(v)")
+                    }
+                    #expect(withUnsafeBytes(of: i.fpr) { Array($0) } == withUnsafeBytes(of: j.fpr) { Array($0) },
+                            "\(name), \(limit): the FPRs")
+                    #expect(withUnsafeBytes(of: i.gpr) { Array($0) } == withUnsafeBytes(of: j.gpr) { Array($0) },
+                            "\(name), \(limit): the GPRs")
+                    #expect(i.vscr == j.vscr && i.cr == j.cr && i.icount == j.icount, "\(name), \(limit)")
+                    #expect(memory[0] == memory[1], "\(name), \(limit): memory")
+                }
+            }
+        }
+
         /// On a G3 the vector instructions are illegal under the JIT too, and
         /// translations made for a G4 aren't used.
         @Test func jitOnAG3LeavesThemIllegal() {

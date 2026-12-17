@@ -419,7 +419,7 @@ static void store(tctx *t, int sz, bool watched)
     }
     mask_addr(t);
     uint32_t to_hw = hw_check(t);
-    jit_store_ex(&t->b, sz, watched, watched ? H_ST8 : H_PST8, lazy ? lazy_flags : NULL, t);
+    jit_store_ex(&t->b, sz, watched, watched ? H_ST8 : H_PST8, lazy ? lazy_flags : NULL, NULL, t);
     uint32_t to_done = a64_here(&t->b);
     a64_b(&t->b, 0);
     a64_patch_here(&t->b, to_hw);

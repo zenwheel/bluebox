@@ -104,6 +104,11 @@ void ppc_jit_get_stats(ppc_jit_stats *s);
  * jit_x64_level's bits (1 SSSE3, 2 SSE4.1, 4 FMA3, 8 AVX2), or -1 on
  * other hosts.  For the tests, which try each. */
 int ppc_jit_x64_features(const char *off);
+/* The most vector registers a translated block keeps in host registers
+ * (n < 0: as many as it can; 0: none, each instruction then loading and
+ * storing them in the ppc_cpu), every translation dropped; returns the
+ * last setting.  For the tests and for measuring. */
+int ppc_jit_vector_registers(int n);
 /* Ahead-of-time translation (bluebox pretranslate): the block at pc made
  * as the dispatcher would make it (so kept in the translation cache), or
  * found.  Returns the bytes of guest code it covers (0: nothing there to

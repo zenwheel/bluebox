@@ -94,8 +94,10 @@ static inline void jit_load(a64_buf *b, int size, bool algebraic, bool reversed)
  * `watched`) the screen watch range; then through helper `slow` (+0, +1,
  * +2 for 1, 2, 4 bytes), called with (address, value), which does what
  * the interpreter does, after `before_slow` (if any) has emitted what that
- * path needs first (keeping w1 and w2).  x0-x18 and the flags are lost. */
-static inline void jit_store_ex(a64_buf *b, int size, bool watched, int slow, void (*before_slow)(void *), void *arg)
+ * path needs first (keeping w1 and w2), and followed by what `after_slow`
+ * (if any) emits.  x0-x18 and the flags are lost. */
+static inline void jit_store_ex(a64_buf *b, int size, bool watched, int slow, void (*before_slow)(void *),
+                                void (*after_slow)(void *), void *arg)
 {
     uint32_t to_slow1 = UINT32_MAX;
     if (watched) {
@@ -128,11 +130,13 @@ static inline void jit_store_ex(a64_buf *b, int size, bool watched, int slow, vo
     a64_mov(b, false, 0, 1);
     a64_mov(b, false, 1, 2);
     jit_call(b, slow + (size == 1 ? 0 : size == 2 ? 1 : 2));
+    if (after_slow)
+        after_slow(arg);
     a64_patch_here(b, to_done);
 }
 static inline void jit_store(a64_buf *b, int size, bool watched, int slow)
 {
-    jit_store_ex(b, size, watched, slow, NULL, NULL);
+    jit_store_ex(b, size, watched, slow, NULL, NULL, NULL);
 }
 
 /* After an instruction that stored: whether a store dropped a block (the

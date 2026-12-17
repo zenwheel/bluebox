@@ -104,6 +104,11 @@ int ppc_jit_x64_features(const char *off)
     (void)off;
     return -1;
 }
+int ppc_jit_vector_registers(int n)
+{
+    (void)n;
+    return -1;
+}
 
 #else
 
@@ -115,7 +120,7 @@ int ppc_jit_x64_features(const char *off)
 enum { HC = JR_CPU, HB = JR_BUDGET };
 enum { MAX_INSN = 64, CODE_SIZE = 64 << 20 };
 /* Bumped whenever translated code changes shape (the cache's build). */
-#define TRANSLATOR_VERSION 8
+#define TRANSLATOR_VERSION 10
 
 /* The translator's helpers in the engine's context. */
 enum { H_EXECUTE, H_ST8, H_ST16, H_ST32, H_ICBI };
@@ -162,6 +167,19 @@ void ppc_jit_flush(void)
 #define FPR(n) ((uint32_t)offsetof(ppc_cpu, fpr) + 8u * (uint32_t)(n))
 #define FIELD(f) ((uint32_t)offsetof(ppc_cpu, f))
 
+/* AltiVec registers a block keeps in host q registers (ppc_jit_vec.h). */
+typedef struct vcache {
+    int8_t host[32];             /* each vector register's host register, or -1 */
+    uint8_t form[32];            /* the orders its host copy is in: bit s, elements
+                                    of 8 << s bits in the host's (bit 0: the guest's) */
+    bool dirty[32];              /* the ppc_cpu's copy is stale */
+    int8_t guest[32];            /* each host register's vector register, or -1 */
+    uint16_t last[32];           /* the instruction that used a host register last */
+    uint32_t borrowed;           /* host registers whose pinned double is in the ppc_cpu */
+    uint32_t busy;               /* those the instruction being translated reads */
+    bool xv;                     /* x12 holds &cpu->vr */
+} vcache;
+
 typedef struct tctx {
     a64_buf b;
     uint32_t pc, ninsn;
@@ -176,6 +194,26 @@ typedef struct tctx {
     int at;                      /* index of the instruction */
     bool stored;                 /* the instruction may have stored */
     bool vec;                    /* vector instructions translated */
+    vcache vc;
+    uint32_t vc_pool;            /* the host registers the block may keep them in */
+    int vc_nreq;                 /* the registers the instruction reads */
+    int8_t vc_req[4];
+    /* What each instruction does with the vector registers, from a first
+     * translation of the block whose code is thrown away (vc_plan): up to
+     * six notes each, a register and the orders it is read in, or
+     * VU_WRITE.  The orders to keep registers in are chosen from it. */
+    bool vu_known, vu_dry, vu_full;
+    uint8_t vc_accept;           /* the orders the instruction's next reads take (0: their own) */
+    uint8_t vu_n[MAX_INSN];
+    int8_t vu_r[MAX_INSN][6];
+    uint8_t vu_m[MAX_INSN][6];
+    /* A block that branches back to its own start keeps registers there
+     * from one round to the next (ppc_jit_vec.h): the host registers they
+     * stay in, and what is where at its head. */
+    bool loop;
+    uint32_t vc_resident;
+    vcache vc_head;
+    uint32_t loop_head;
 } tctx;
 
 /* Pinned state (jit.h): guest registers that stay in host registers for
@@ -185,7 +223,8 @@ typedef struct tctx {
  * 8-byte load or store moves both); f0-f15 in v16-v31 and f24-f31 in
  * v8-v15.  The rest of the ppc_cpu is used in place.  The translator's
  * own registers are x0-x2, x9-x12, x16 and x17 (x30 between calls) and
- * v0-v7. */
+ * v0-v7; a block with vector instructions also borrows the q registers of
+ * pinned doubles it doesn't use for the vector registers (ppc_jit_vec.h). */
 static const jit_pin gp_pins[] = {
     { 3, JIT_PIN_W, GPR(0) },  { 4, JIT_PIN_W, GPR(1) },   { 5, JIT_PIN_W, GPR(2) },   { 6, JIT_PIN_W, GPR(3) },
     { 7, JIT_PIN_W, GPR(4) },  { 8, JIT_PIN_W, GPR(5) },   { 13, JIT_PIN_W, GPR(6) },  { 14, JIT_PIN_W, GPR(7) },
@@ -375,6 +414,13 @@ static void flags_from_ca(tctx *t)
 
 static void load(tctx *t, int size, bool algebraic, bool reversed) { jit_load(&t->b, size, algebraic, reversed); }
 
+/* The vector registers held in host registers (ppc_jit_vec.h): all put
+ * back (vc_flush); or, on a path of their own around a helper call, put
+ * back before it and taken again after it (vc_spill, vc_refill). */
+static void vc_flush(tctx *t);
+static void vc_spill(void *t);
+static void vc_refill(void *t);
+
 /* Guest stores: address in w1, value in w2 (in guest order: byte-reversed
  * stores reverse it first). */
 static void store(tctx *t, int size, bool reversed)
@@ -392,12 +438,14 @@ static void store(tctx *t, int size, bool reversed)
             a64_ubfx(b, 2, 2, 0, 16);
         }
     }
-    jit_store(b, size, true, H_ST8);
+    jit_store_ex(b, size, true, H_ST8, vc_spill, vc_refill, t);
+    t->vc.xv = false;
     t->stored = true;
 }
 
-/* Run one instruction through the interpreter. */
-static void execute(tctx *t, uint32_t op)
+/* Run one instruction through the interpreter (the vector registers
+ * already in the ppc_cpu). */
+static void execute_call(tctx *t, uint32_t op)
 {
     if (g_jit_store_pcs) {
         a64_mov32(&t->b, 9, t->last_pc);
@@ -406,6 +454,18 @@ static void execute(tctx *t, uint32_t op)
     a64_mov(&t->b, true, 0, HC);
     a64_mov32(&t->b, 1, op);
     jit_call(&t->b, H_EXECUTE);
+    t->vc.xv = false;
+}
+static void execute(tctx *t, uint32_t op)
+{
+    if (t->loop) { /* (a loop's registers stay where they are) */
+        vc_spill(t);
+        execute_call(t, op);
+        vc_refill(t);
+        return;
+    }
+    vc_flush(t);
+    execute_call(t, op);
 }
 
 static void exit_plain(tctx *t) { jit_exit_plain(&t->b); }
@@ -1581,7 +1641,15 @@ static bool emit(tctx *t, uint32_t op, uint32_t pc)
         ldg0(t, 1, a);
         ldg(t, 2, rb);
         a64_add(b, 0, 1, 2);
-        jit_call(&t->b, H_ICBI);
+        if (t->loop) {
+            vc_spill(t);
+            jit_call(&t->b, H_ICBI);
+            vc_refill(t);
+        } else {
+            vc_flush(t);
+            jit_call(&t->b, H_ICBI);
+        }
+        t->vc.xv = false;
         return true;
     case 54: case 86: case 246: case 278: case 470: case 758: /* data cache hints */
     case 598: case 854: case 306: case 370: case 566: case 146: case 210: case 242: /* sync and supervisor no-ops */
@@ -1663,6 +1731,43 @@ static void emit_branch(tctx *t, uint32_t op, uint32_t pc)
         }
         return;
     }
+    }
+}
+
+/* The branch back to its start of a block keeping vector registers from
+ * round to round (vc_to_head done): round again while the budget covers
+ * the block and no block was dropped (this one may have been); otherwise
+ * out as a chained exit and the next block's budget test would go, the
+ * registers given back. */
+static void emit_loop_branch(tctx *t, uint32_t op, uint32_t pc)
+{
+    a64_buf *b = &t->b;
+    uint32_t not_taken[3] = { UINT32_MAX };
+    if (op & 1) {
+        a64_mov32(b, 0, pc + 4);
+        stf(t, 0, FIELD(lr));
+    }
+    if (OPCD(op) == 16)
+        cond_branch(t, op, not_taken);
+    a64_ldst(b, A64_LDRW, 9, JR_CTX, JIT_CTX(killed));
+    uint32_t dropped = a64_here(b);
+    a64_cbz(b, true, 9, 0);
+    a64_addsub_imm(b, A64_SUBSI, true, HB, HB, t->ninsn);
+    a64_bcond(b, A64_GE, (int32_t)t->loop_head - (int32_t)a64_here(b));
+    a64_addsub_imm(b, A64_ADDI, true, HB, HB, t->ninsn);
+    a64_patch_here(b, dropped);
+    vcache head = t->vc;
+    vc_flush(t);
+    exit_pcs(t);
+    a64_mov32(b, 0, t->pc);
+    stf(t, 0, FIELD(pc));
+    exit_plain(t);
+    if (not_taken[0] != UINT32_MAX) {
+        for (int i = 0; not_taken[i] != UINT32_MAX; i++)
+            a64_patch_here(b, not_taken[i]);
+        t->vc = head;
+        vc_flush(t);
+        exit_to(t, pc + 4);
     }
 }
 
@@ -1770,12 +1875,20 @@ again:;
         return cached;
     }
 
+    bool loop = false;
+    if (ends_in_branch && (OPCD(ops[n - 1]) == 16 || OPCD(ops[n - 1]) == 18) && !(ops[n - 1] & 2)) {
+        uint32_t last = ops[n - 1];
+        int32_t disp = OPCD(last) == 18 ? (int32_t)(last << 6) >> 6 & ~3 : (int32_t)(int16_t)(last & 0xFFFC);
+        loop = disp == -4 * (int32_t)(n - 1);
+    }
+retry:;
     tctx t = { 0 };
     t.b.p = scratch;
     t.b.cap = 16384 - 1;
     t.pc = pc;
     t.ninsn = n;
     t.flags_crf = -1;
+    vc_start(&t, ops, kinds, n);
 
     /* What is read after the block: what its successors may read before
      * setting it (none known after blr or bctr: everything).  The block
@@ -1830,20 +1943,36 @@ again:;
         t.fprf_dead[i] = !(live & LIVE_FPRF);
         live = (uint16_t)((live & ~wr) | rd);
     }
+    vc_plan(&t, ops, kinds, n, loop);
 
     a64_buf *b = &t.b;
     a64_addsub_imm(b, A64_SUBSI, true, HB, HB, n);
     uint32_t to_over = a64_here(b);
     a64_bcond(b, A64_LT, 0);
+    if (t.loop) {
+        vc_loop_enter(&t);
+        t.loop_head = a64_here(b);
+    }
 
     for (uint32_t i = 0; i < n; i++) {
         uint32_t op = ops[i], ipc = pc + 4 * i;
         t.at = (int)i;
         t.last_pc = ipc;
         if (kinds[i] == K_BRANCH) {
-            emit_branch(&t, op, ipc);
+            if (t.loop) {
+                if (!vc_to_head(&t)) {
+                    loop = false;
+                    goto retry;
+                }
+                emit_loop_branch(&t, op, ipc);
+            } else {
+                vc_flush(&t);
+                emit_branch(&t, op, ipc);
+            }
             break;
         }
+        if (OPCD(op) != 4)
+            t.vc.xv = false; /* (x12 is anyone's) */
         t.stored = false;
         bool ok = kinds[i] == K_NATIVE && emit(&t, op, ipc);
         if (!ok) {
@@ -1856,6 +1985,7 @@ again:;
             /* A store into translated code: leave after this instruction,
              * the dispatcher translating what follows afresh. */
             uint32_t skip = jit_killed_check(b);
+            vc_spill(&t);
             a64_addsub_imm(b, A64_ADDI, true, HB, HB, n - (i + 1));
             uint32_t ninsn = t.ninsn;
             t.ninsn = i + 1;
@@ -1876,6 +2006,7 @@ again:;
     }
     if (!ends_in_branch) {
         t.last_pc = pc + 4 * (n - 1);
+        vc_flush(&t);
         exit_to(&t, pc + 4 * n);
     }
     a64_patch_here(b, to_over);
@@ -2037,6 +2168,15 @@ void ppc_jit_get_stats(ppc_jit_stats *s)
 #if defined(__x86_64__)
     s->unlowered = E.x64_unlowered;
 #endif
+}
+
+int ppc_jit_vector_registers(int n)
+{
+    int was = vc_limit;
+    vc_limit = n < 0 ? 32 : n;
+    if (E.ready)
+        jit_flush(&E);
+    return was;
 }
 
 int ppc_jit_x64_features(const char *off)
@@ -2292,6 +2432,21 @@ static int random_chain(uint32_t *s, uint32_t *code, int cap, bool loop)
     return n;
 }
 
+/* A loop of one block: random instructions and a conditional branch back
+ * to the first (on the counter, a CR bit or both, now and then setting
+ * LR), then a NATIVE opcode.  Returns the number of words. */
+static int random_self_loop(uint32_t *s, uint32_t *code, int cap)
+{
+    int n = 0, len = 1 + (int)(rnd(s) % 30);
+    for (int i = 0; i < len && n < cap - 2; i++)
+        code[n++] = random_op(s);
+    uint32_t bo = (uint32_t[]){ 16, 16, 16, 0, 8, 4, 12, 20 }[rnd(s) % 8];
+    code[n] = 16u << 26 | bo << 21 | (rnd(s) % 32) << 16 | ((uint32_t)(-4 * n) & 0xFFFC) | (rnd(s) % 8 == 0);
+    n++;
+    code[n++] = PPC_NATIVE_OP;
+    return n;
+}
+
 /* A word of a vector register: often a float at an edge (zeros, the
  * least normal and denormals, infinities, NaNs quiet and signalling with
  * payloads, the conversions' limits), or an integer at saturation's. */
@@ -2358,11 +2513,14 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
          * after each (the run ends at a NATIVE opcode, before which
          * everything is kept, so all of it is compared).  Some loop, the
          * JIT running them twice (translated and chained, then again
-         * through the chained exits), some stop on the instruction count
+         * through the chained exits; half of them one block branching
+         * back to itself, which keeps vector registers from round to
+         * round), some stop on the instruction count
          * in the middle, and some are in the area the stores go to, which
          * may write over code ahead of them. */
         bool chained = iter & 1;
         bool loop = chained && rnd(&s) % 2 == 0;
+        bool self = loop && rnd(&s) % 2 == 0; /* a block that loops to itself */
         uint32_t base = chained && rnd(&s) % 4 == 0 ? scratch + 0x4000 : code_at;
         g_watch_lo = scratch + (rnd(&s) % 4) * 0x2000;
         g_watch_len = rnd(&s) % 2 ? 0x1000 : 0;
@@ -2371,7 +2529,7 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
         uint32_t end;
         uint64_t count;
         if (chained) {
-            words = random_chain(&s, code, 150, loop);
+            words = self ? random_self_loop(&s, code, 150) : random_chain(&s, code, 150, loop);
             n = words - 1;
             end = base + 4 * (uint32_t)n;
             /* (A loop's update forms walk r29 up through the megabytes
@@ -2417,7 +2575,7 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
         start.lr = rnd(&s) % 2 ? end + 4 : end + 8;
         start.ctr = rnd(&s) % 2 ? start.ctr : (rnd(&s) % 2 ? end + 4 : end + 8);
         if (loop)
-            start.ctr = 1 + rnd(&s) % 6;
+            start.ctr = 1 + rnd(&s) % (self ? 40 : 6);
         start.pc = base;
         start.op_pc = base - 4;
         for (int v = 0; v < 32; v++)
@@ -2503,7 +2661,7 @@ int ppc_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scrat
         if (what) {
             if (!bad) {
                 int at = snprintf(why, (size_t)whylen, "block %d (%s%s%s, %d words, %llu of %llu run): %s", iter,
-                                  chained ? "chained" : "one block", loop ? ", a loop" : "", base != code_at ? ", among the stores" : "", words,
+                                  chained ? "chained" : "one block", self ? ", a loop of one block" : loop ? ", a loop" : "", base != code_at ? ", among the stores" : "", words,
                                   (unsigned long long)ci.icount, (unsigned long long)count, what);
                 if (which >= 0 && what[0] == 'v') {
                     at += snprintf(why + at, (size_t)(whylen - at), "%d ", which);
