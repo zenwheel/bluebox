@@ -827,8 +827,20 @@ void tb_CloseDialog(gaddr d)
             tb_DisposeHandle(item_handle(d, i));
     }
     tb_CloseWindow(d); /* disposes the controls */
-    if (items_handle(d))
-        tb_DisposeHandle(items_handle(d));
+    gaddr items = items_handle(d);
+    if (items) {
+        /* A raw NewDialog is often passed a DITL resource handle straight
+         * from GetResource (Icon Collector's About box does), which the
+         * Dialog Manager disposes on close.  Release it through the
+         * Resource Manager when it is a resource, so its map entry is
+         * cleared too; a plain DisposeHandle leaves the map pointing at the
+         * freed handle, and the program's next GetResource of the same DITL
+         * returns that dangling handle once the block is reused. */
+        if (tb_HGetState(items) & 0x20) /* ST_RSRC: a resource handle */
+            tb_ReleaseResource(items);
+        else
+            tb_DisposeHandle(items);
+    }
     wr32(d + DialogRecord_items_off, 0);
     int x = extra_index(d, false);
     if (x >= 0) {

@@ -61,6 +61,37 @@ extension BlueBox {
             #expect(item(d, 3).handle == bad)
         }
 
+        /// A raw NewDialog is often handed a DITL resource handle straight
+        /// from GetResource (Icon Collector's About box does), and the
+        /// Dialog Manager disposes the item list when the dialog closes.
+        /// Releasing it through the Resource Manager keeps the map entry
+        /// clear, so getting the same DITL again reloads a fresh, correctly
+        /// sized handle rather than returning the freed one once its master
+        /// pointer and block are reused (which corrupted the heap).
+        @Test func aResourceItemListReloadsAfterTheDialogCloses() {
+            launchTestApp([TestResource(type: "DITL", id: 700, data: Self.items)])
+            _ = initToolbox()
+            let ditlType: Int32 = 0x4449_544C // 'DITL'
+            let h1 = tb_GetResource(ditlType, 700)
+            #expect(h1 != 0)
+            let size = tb_GetHandleSize(h1)
+            let bounds = tb_NewPtr(8, false, true)
+            for (i, v) in [40, 40, 240, 340].enumerated() { wr16(bounds + UInt32(i * 2), UInt16(v)) }
+            let title = tb_NewPtr(1, false, true) // an empty Pascal string
+            let d = tb_NewDialog(0, bounds, title, 0, 1, 0xFFFF_FFFF, 0, 0, h1)
+            #expect(d != 0)
+            tb_CloseDialog(d)
+            // Reuse the freed master pointer and block, as a later
+            // allocation would; a dangling map entry would then point at it.
+            let filler = tb_NewHandle(size + 16, false, true)
+            #expect(filler != 0)
+            let h2 = tb_GetResource(ditlType, 700)
+            #expect(h2 != 0 && rd32(h2) != 0)
+            #expect(tb_GetHandleSize(h2) == size)
+            let count = Int(Self.items[0]) << 8 | Int(Self.items[1]) // the DITL's item-count word
+            #expect(Int(rd16(rd32(h2))) == count)
+        }
+
         /// A user item's drawing procedure written in C (it leaves the
         /// dialog and item number on the stack) returns to a DrawDialog
         /// whose stack is as it was, as the ROM's LINK frame kept it; a
