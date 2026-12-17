@@ -335,6 +335,16 @@ uint32_t seg_launch(int16_t app_refnum, uint32_t *a5_out, char *err, size_t errl
         return 0;
     }
     tb_HLock(c0h);
+    int32_t c0size = tb_GetHandleSize(c0h);
+    if (c0size < 16) {
+        /* CODE 0 is the jump table; its first 16 bytes are the header the
+         * launch reads below.  A CODE 0 too small to hold it has lost its
+         * data: FreeTerm 3.0B3 on BMUG Mac Classics 2 has an empty CODE 0
+         * (and CODE 1), its resource fork damaged. */
+        snprintf(err, errlen, "CODE 0 is %d bytes, too small for its 16-byte header: the resource fork is damaged",
+                 c0size);
+        return 0;
+    }
     gaddr c0 = rd32(c0h);
     uint32_t above = rd32(c0), below = rd32(c0 + 4), jtsize = rd32(c0 + 8), jtoff = rd32(c0 + 12);
     if (above < jtoff + jtsize || above > 0x01000000 || below > 0x10000000) {
