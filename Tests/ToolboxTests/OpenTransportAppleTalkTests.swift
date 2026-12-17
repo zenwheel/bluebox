@@ -68,11 +68,7 @@ extension BlueBox {
 
         /// The stack runs until done (which may call Open Transport) says so.
         func pump(until done: () -> Bool) {
-            for _ in 0..<500 {
-                if done() { return }
-                usleep(1000)
-                appletalk_poll()
-            }
+            waitUntil(every: 1000, step: { appletalk_poll() }, done)
         }
 
         func open(_ config: String) -> UInt32 {
@@ -603,11 +599,9 @@ extension BlueBox {
             let back = tb_NewPtr(28, false, true), flags = tb_NewPtr(4, false, true)
             netbuf(back + 12, max: 64)
             var r = UInt32(0)
-            for _ in 0..<2000 {
+            waitUntil(every: 1000, step: { appletalk_poll() }) {
                 r = ot("OTRcvUReply", asker, back, flags)
-                if r != UInt32(bitPattern: -3162) { break }
-                usleep(1000)
-                appletalk_poll()
+                return r != UInt32(bitPattern: -3162)
             }
             #expect(err(r) == -3259) // kETIMEDOUTErr, after one try of 60 ms
             #expect(ot("OTCloseProvider", asker) == 0)

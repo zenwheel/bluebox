@@ -281,6 +281,88 @@ private final class MachineThreadBox<T>: @unchecked Sendable {
     }
 }
 
+/// A value a test shares with a stub's thread, read and written under a
+/// lock.  (`x += 1` is a read and a write: fine for a count one thread
+/// keeps and the other reads.)
+@propertyWrapper final class Locked<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T
+    init(wrappedValue: T) { value = wrappedValue }
+    var wrappedValue: T {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
+/// Waits until `done`, doing `step` (a poll of the stack, say) between
+/// looks, for up to `seconds` of the host's time: far more than anything
+/// takes, as a loaded or emulated host can keep a stub's thread or the
+/// loopback from running for a long while.  Whether it was done.
+@discardableResult
+func waitUntil(_ seconds: Double = 10, every us: UInt32 = 2000, step: () -> Void = {}, _ done: () -> Bool) -> Bool {
+    let until = Date().addingTimeInterval(seconds)
+    while !done() {
+        if Date() >= until { return false }
+        usleep(us)
+        step()
+    }
+    return true
+}
+
+/// recv until `n` bytes are in, through interruptions: nil when the
+/// connection ends first (errno 0) or fails (errno says why).
+func recvAll(_ fd: Int32, _ n: Int) -> [UInt8]? {
+    var out = [UInt8](repeating: 0, count: n)
+    var got = 0
+    while got < n {
+        let k = out.withUnsafeMutableBytes { recv(fd, $0.baseAddress! + got, n - got, 0) }
+        if k < 0 && errno == EINTR { continue }
+        if k == 0 { errno = 0 }
+        if k <= 0 { return nil }
+        got += k
+    }
+    return out
+}
+
+/// A blocking call made again when a signal interrupts it (EINTR).  Under
+/// Rosetta (Linux amd64 emulated on a Mac) a child process's exit
+/// interrupts blocking calls in every thread of the parent, though SIGCHLD
+/// is ignored, and the tests beside these start processes.
+func retryingEINTR<T: BinaryInteger>(_ call: () -> T) -> T {
+    while true {
+        let r = call()
+        if r >= 0 || errno != EINTR { return r }
+    }
+}
+
+/// Whether the other end of a TCP socket of the test's, shut down for
+/// writing, has everything sent on it, its FIN too: the peer's stack
+/// acknowledged the FIN (FIN_WAIT_2), so its reads see the end at once.
+func peerHasOurFIN(_ fd: Int32) -> Bool {
+    #if canImport(Darwin)
+    var info = tcp_connection_info()
+    var len = socklen_t(MemoryLayout<tcp_connection_info>.size)
+    return getsockopt(fd, IPPROTO_TCP, TCP_CONNECTION_INFO, &info, &len) == 0 && info.tcpi_state == 9 // TCPS_FIN_WAIT_2
+    #else
+    var info = tcp_info()
+    var len = socklen_t(MemoryLayout<tcp_info>.size)
+    return getsockopt(fd, IPPROTO_TCP, Int32(TCP_INFO), &info, &len) == 0 && info.tcpi_state == 5 // TCP_FIN_WAIT2
+    #endif
+}
+
+/// send of all of `bytes`, through interruptions and short sends.
+@discardableResult
+func sendAll(_ fd: Int32, _ bytes: [UInt8]) -> Bool {
+    var done = 0
+    while done < bytes.count {
+        let k = bytes.withUnsafeBytes { Darwin.send(fd, $0.baseAddress! + done, bytes.count - done, 0) }
+        if k < 0 && errno == EINTR { continue }
+        if k <= 0 { return false }
+        done += k
+    }
+    return true
+}
+
 func bootMachine() {
     #expect(machine_set_ltoudp(":\(testLToUDPPort)"))
     machine_reset_clock() // an earlier test's SetDateTime does not carry over

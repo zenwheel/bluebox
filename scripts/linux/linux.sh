@@ -50,7 +50,9 @@
 #
 # BLUEBOX_LINUX_PLATFORM (e.g. linux/amd64) runs `ci` for another processor,
 # emulated, in a volume of its own, which `state-map` then reads: each
-# processor has its own state map.
+# processor has its own state map.  x86_64 under Rosetta tests with Swift's
+# crash backtraces off (ci.sh says why); SWIFT_BACKTRACE, if set, is passed
+# on instead.
 #
 #   BLUEBOX_LINUX_PLATFORM=linux/amd64 sh scripts/linux/linux.sh ci build-tests
 #   BLUEBOX_LINUX_PLATFORM=linux/amd64 sh scripts/linux/linux.sh state-map
@@ -163,6 +165,7 @@ ci)
 	"$DOCKER" run --rm -i ${platform:+--platform "$platform"} \
 		-v "$repo:/src:ro" -v "$volume:/build" -w /src \
 		-e BLUEBOX_SCRATCH=/build -e BLUEBOX_LINUX_JOBS="$jobs" -e BLUEBOX_TEST_TIMEOUT -e BLUEBOX_TEST_HANG_MINUTES \
+		-e SWIFT_BACKTRACE \
 		swift:6.4.2-noble sh -c 'sh scripts/linux/deps.sh --ci >/tmp/deps.log 2>&1 || { cat /tmp/deps.log; exit 1; }
 		[ $# -gt 0 ] || set -- all
 		for step do sh scripts/linux/ci.sh "$step" || exit; done' ci "$@"

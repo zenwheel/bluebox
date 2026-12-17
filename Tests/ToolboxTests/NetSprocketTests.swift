@@ -117,13 +117,13 @@ extension BlueBox {
 
         /// The game's next message (the network run until one comes): its
         /// what, from, and the message itself (released by the caller).
-        func next(_ game: UInt32, tries: Int = 2000) -> (what: UInt32, from: UInt32, msg: UInt32)? {
-            for _ in 0..<tries {
-                let m = nsp("NSpMessage_Get", game)
-                if m != 0 { return (rd32(m + 4), rd32(m + 8), m) }
-                usleep(1000)
+        func next(_ game: UInt32, seconds: Double = 10) -> (what: UInt32, from: UInt32, msg: UInt32)? {
+            var m: UInt32 = 0
+            waitUntil(seconds, every: 1000) {
+                m = nsp("NSpMessage_Get", game)
+                return m != 0
             }
-            return nil
+            return m != 0 ? (rd32(m + 4), rd32(m + 8), m) : nil
         }
 
         func expectNext(_ game: UInt32, _ what: UInt32, _ comment: Comment? = nil) -> UInt32 {
@@ -334,14 +334,11 @@ extension BlueBox {
             let handler = routine([0x80C4_0004, 0x2C06_004D, 0x4082_000C, 0x80E4_0008, 0x90E5_0000, 0x3860_0000, 0x4E80_0020])
             #expect(nsp("NSpInstallAsyncMessageHandler", handler, seen) == 0)
             #expect(nsp("NSpMessage_SendTo", cg, Self.kNSpHostOnly, 77, 0, 0, 0) == 0)
-            for _ in 0..<2000 where rd32(seen) == 0 {
-                usleep(1000)
-                netsprocket_poll()
-            }
+            waitUntil(every: 1000, step: { netsprocket_poll() }) { rd32(seen) != 0 }
             #expect(rd32(seen) == 2) // from the player
             // none kept for NSpMessage_Get
             var got77 = false
-            while let m = next(hg, tries: 50) {
+            while let m = next(hg, seconds: 0.05) {
                 if m.what == 77 { got77 = true }
                 release(hg, m.msg)
             }

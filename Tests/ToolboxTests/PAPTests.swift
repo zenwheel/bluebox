@@ -381,11 +381,7 @@ extension BlueBox {
             #expect(at_open() == 0)
             // Until RTMP has been heard.
             var net: UInt16 = 0, node: UInt8 = 0
-            let until = Date().addingTimeInterval(3)
-            while !at_router(&net, &node) && Date() < until {
-                usleep(5000)
-                appletalk_poll()
-            }
+            waitUntil(every: 5000, step: { appletalk_poll() }) { at_router(&net, &node) }
             #expect(node == 224)
             var names = [[CChar]](repeating: [CChar](repeating: 0, count: 33), count: 8)
             var flat = [CChar](repeating: 0, count: 33 * 8)

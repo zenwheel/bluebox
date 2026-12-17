@@ -7,7 +7,8 @@ import Testing
 import Toolbox
 
 /// A small AFP 2 server: one volume ("StubVol", ID 1) of a few files and a
-/// folder, enough for afp.c's calls.  Names are MacRoman bytes.
+/// folder, enough for afp.c's calls.  Names are MacRoman bytes.  Its state
+/// is the stub thread's and the test's both, so each part is behind a lock.
 final class AFPStub {
     struct Node {
         var name: [UInt8]
@@ -18,16 +19,17 @@ final class AFPStub {
         var finder = [UInt8](repeating: 0, count: 32)
         var modified: UInt32 = 366 * 86400 // AFP time: 2001-01-01
     }
-    var nodes: [UInt32: Node] = [:]
-    var nextID: UInt32 = 100
-    var forks: [UInt16: (UInt32, Bool)] = [:]
-    var nextFork: UInt16 = 1
-    var versions: Set<String> = ["AFP2.2", "AFPVersion 2.1"]
-    var commands: [UInt8] = []
-    var reads = 0, writes = 0
-    var volumeDate: UInt32 = 366 * 86400
-    var resolvesIDs = true
-    var message = "Back at five."
+    @Locked var nodes: [UInt32: Node] = [:]
+    @Locked var nextID: UInt32 = 100
+    @Locked var forks: [UInt16: (UInt32, Bool)] = [:]
+    @Locked var nextFork: UInt16 = 1
+    @Locked var versions: Set<String> = ["AFP2.2", "AFPVersion 2.1"]
+    @Locked var commands: [UInt8] = []
+    @Locked var reads = 0
+    @Locked var writes = 0
+    @Locked var volumeDate: UInt32 = 366 * 86400
+    @Locked var resolvesIDs = true
+    @Locked var message = "Back at five."
 
     static func pattern(_ n: Int, _ k: Int) -> [UInt8] { (0..<n).map { UInt8(truncatingIfNeeded: $0 * k + ($0 >> 8)) } }
     static let readMe = pattern(10000, 3), readMeRsrc = pattern(700, 5)
@@ -213,7 +215,7 @@ final class AFPStub {
 
 /// A thread serving until stopped.
 final class StubThread {
-    var stop = false
+    @Locked var stop = false
     let done = DispatchSemaphore(value: 0)
     init(_ body: @escaping (StubThread) -> Void) {
         let t = Thread {
@@ -228,15 +230,20 @@ final class StubThread {
     }
 }
 
-/// AFP over TCP: DSI on a loopback port, a connection at a time.
+/// AFP over TCP: DSI on a loopback port, a connection at a time.  What the
+/// test reads or sets while the stub's thread runs is behind locks.
 final class DSIStub {
     let afp: AFPStub
     let lfd: Int32
     var port: UInt16 = 0
     var thread: StubThread!
-    var dropNext = false
-    var sessions = 0, tickles = 0, attentionsAcknowledged = 0
-    var conn: Int32 = -1
+    @Locked var dropNext = false
+    @Locked var sessions = 0
+    @Locked var tickles = 0
+    @Locked var attentionsAcknowledged = 0
+    @Locked var conn: Int32 = -1
+    /// How each connection ended, for a test's message.
+    @Locked var ends: [String] = []
     let quantum: UInt32 = 4096
 
     init(_ afp: AFPStub) {
@@ -266,20 +273,8 @@ final class DSIStub {
         }
     }
 
-    func readN(_ fd: Int32, _ n: Int) -> [UInt8]? {
-        var out = [UInt8](repeating: 0, count: n)
-        var got = 0
-        while got < n {
-            let k = out.withUnsafeMutableBytes { recv(fd, $0.baseAddress! + got, n - got, 0) }
-            if k <= 0 { return nil }
-            got += k
-        }
-        return out
-    }
-
     func send(_ fd: Int32, _ flags: UInt8, _ cmd: UInt8, _ id: [UInt8], _ code: UInt32, _ data: [UInt8]) {
-        let p = [flags, cmd] + id + be32(code) + be32(UInt32(data.count)) + be32(0) + data
-        _ = p.withUnsafeBytes { Darwin.send(fd, $0.baseAddress, p.count, 0) }
+        sendAll(fd, [flags, cmd] + id + be32(code) + be32(UInt32(data.count)) + be32(0) + data)
     }
 
     /// An attention to the client, between its calls.
@@ -290,10 +285,15 @@ final class DSIStub {
     func serve(_ c: Int32) {
         var noise = false
         conn = c
-        defer { close(c) }
-        while let h = readN(c, 16) {
+        var why = "ended"
+        defer {
+            conn = -1
+            close(c)
+            ends.append(why)
+        }
+        while let h = recvAll(c, 16) {
             let len = Int(be32val(h, 8))
-            guard let payload = readN(c, len) else { return }
+            guard let payload = recvAll(c, len) else { break }
             let id = Array(h[2...3])
             switch h[1] {
             case 4: // DSIOpenSession
@@ -302,6 +302,7 @@ final class DSIStub {
             case 2, 6: // DSICommand, DSIWrite
                 if dropNext {
                     dropNext = false
+                    why = "dropped"
                     return
                 }
                 if !noise { // a tickle and an attention first, which the client gets past
@@ -314,10 +315,13 @@ final class DSIStub {
                 send(c, 1, h[1], id, UInt32(bitPattern: r), d)
             case 5: tickles += 1
             case 8: if h[0] == 1 { attentionsAcknowledged += 1 }
-            case 1: return
+            case 1:
+                why = "DSICloseSession"
+                return
             default: break
             }
         }
+        why = errno == 0 ? "the client closed it" : "failed: errno \(errno)"
     }
 
     func be32val(_ b: [UInt8], _ i: Int) -> UInt32 { UInt32(b[i]) << 24 | UInt32(b[i + 1]) << 16 | UInt32(b[i + 2]) << 8 | UInt32(b[i + 3]) }
@@ -330,12 +334,17 @@ final class ASPStub {
     let fd: Int32
     let sender = UInt32.random(in: 1...0xFFFF_FFF0)
     let node: UInt8 = 222, sls: UInt8 = 0x90, sss: UInt8 = 0x91, sid: UInt8 = 7
-    var wss: UInt8 = 0, client: UInt8 = 0
+    @Locked var wss: UInt8 = 0
+    @Locked var client: UInt8 = 0
     var thread: StubThread!
     var answered: [UInt16: [[UInt8]]] = [:] // XO requests' responses, by TID
     var write: (tid: UInt16, cmd: [UInt8], ours: UInt16, got: [Int: [UInt8]], total: Int)? = nil
     var tid: UInt16 = 0x4000
-    var lookups = 0, statuses = 0, writeContinues = 0, attentionsAnswered = 0, closed = false
+    @Locked var lookups = 0
+    @Locked var statuses = 0
+    @Locked var writeContinues = 0
+    @Locked var attentionsAnswered = 0
+    @Locked var closed = false
 
     init(_ afp: AFPStub) {
         self.afp = afp
@@ -626,7 +635,8 @@ extension BlueBox {
                 dsi.dropNext = true
                 var e = afp_entry()
                 #expect(afp_stat(s, 1, 2, "ReadMe", &e) == 0 && e.id == 18)
-                #expect(dsi.sessions == 2)
+                #expect(dsi.sessions == 2, "connections: \(dsi.ends)")
+                #expect(dsi.ends == ["dropped"])
                 afp_close(s)
             }
             #expect(afp.commands.first == 18 && afp.commands.last == 20) // FPLogin ... FPLogout
@@ -915,10 +925,7 @@ extension BlueBox {
             dsi.attention(0x2000)
             // (the stub's second small packet may wait for the first's
             // acknowledgment: looked at until both are in)
-            for _ in 0..<40 where !afp.commands.contains(38) {
-                usleep(25_000)
-                appleshare_check_volumes()
-            }
+            waitUntil(every: 25_000, step: { appleshare_check_volumes() }) { afp.commands.contains(38) }
             #expect(afp.commands.filter { $0 == 38 }.count == 1) // FPGetSrvrMsg
             #expect(listing(vref, 2) == ["Late", "Mine", "Read Me Now", "Stuff"])
             #expect(dsi.attentionsAcknowledged >= 2)

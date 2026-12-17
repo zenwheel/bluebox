@@ -651,7 +651,7 @@ extension BlueBox {
             let me = tb_NewPtr(4, false, true)
             #expect(ppcErr("GetNodeAddress", [me, me + 2]) == 0)
             stub.sendRaw([UInt8(rd16(me)), stub.node, 0x50, 1, 2, 3])
-            for _ in 0..<200 where rd16(flag) == 0 { usleep(5000); appletalk_poll() }
+            waitUntil(every: 5000, step: { appletalk_poll() }) { rd16(flag) != 0 }
             #expect(rd16(flag) == 3)
             // A frame of our own: BuildLAPwds, then PWriteLAP.
             let wds = tb_NewPtr(16, false, true), frame = tb_NewPtr(16, false, true)
@@ -710,8 +710,14 @@ extension BlueBox {
             return rd16(pb + 38)
         }
 
-        func pump() {
-            for _ in 0..<200 { usleep(2000); ppc_toolbox_poll() }
+        /// The PPC Toolbox polled until `done`, for up to 10 s; with no
+        /// condition, for a while (a check that nothing happens).
+        func pump(until done: (() -> Bool)? = nil) {
+            if let done {
+                waitUntil(step: { ppc_toolbox_poll() }, done)
+            } else {
+                for _ in 0..<200 { usleep(2000); ppc_toolbox_poll() }
+            }
         }
 
         @Test func sessionsBetweenTwoPorts() {
@@ -729,7 +735,7 @@ extension BlueBox {
             wr16(start + 38, a); wr32(start + 46, portName("Beta")); wr32(start + 58, 0x1234)
             #expect(ppcErr("PPCStartSync", [start]) == 0)
             let sa = rd32(start + 40)
-            pump()
+            pump { rd16(inform + 16) != 1 }
             #expect(rd16(inform + 16) == 0 && rd32(inform + 58) == 0x1234 && rd8(inform + 62) == 1)
             #expect(pstring(at: who + 2) == "Alpha")
             let sb = rd32(inform + 40)
@@ -765,7 +771,7 @@ extension BlueBox {
             let end = tb_NewPtr(64, false, true)
             wr32(end + 40, sa)
             #expect(ppcErr("PPCEndSync", [end]) == 0)
-            pump()
+            pump { rd16(r + 16) != 1 }
             #expect(Int16(bitPattern: rd16(r + 16)) == -917) // sessClosedErr
             #expect(ppcErr("PPCEndSync", [end]) == -908)      // noSessionErr
 
@@ -778,12 +784,12 @@ extension BlueBox {
             wr8(inform + 45, 0)
             #expect(ppcErr("PPCInformAsync", [inform]) == 0)
             #expect(ppcErr("PPCStartAsync", [start]) == 0 && rd16(start + 16) == 1)
-            pump()
+            pump { rd16(inform + 16) != 1 }
             #expect(rd16(inform + 16) == 0)
             let rej = tb_NewPtr(64, false, true)
             wr32(rej + 40, rd32(inform + 40)); wr32(rej + 54, 42)
             #expect(ppcErr("PPCRejectSync", [rej]) == 0)
-            pump()
+            pump { rd16(start + 16) != 1 }
             #expect(Int16(bitPattern: rd16(start + 16)) == -912 && rd32(start + 54) == 42) // userRejectErr
             wr32(start + 46, portName("Nobody"))
             #expect(ppcErr("PPCStartSync", [start]) == -906) // destPortErr
@@ -793,7 +799,7 @@ extension BlueBox {
             let close = tb_NewPtr(64, false, true)
             wr16(close + 38, b)
             #expect(ppcErr("PPCCloseSync", [close]) == 0)
-            pump()
+            pump { rd16(inform + 16) != 1 }
             #expect(Int16(bitPattern: rd16(inform + 16)) == -916) // portClosedErr
             #expect(ppcErr("PPCCloseSync", [close]) == -903)
             #expect(ppcErr("DeleteUserIdentity", [1]) == 0 && ppcErr("DeleteUserIdentity", [99]) == -924)

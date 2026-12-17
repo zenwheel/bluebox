@@ -204,11 +204,11 @@ extension BlueBox {
             let sndCall = block(40)
             wr32(sndCall, alen); wr32(sndCall + 4, alen); wr32(sndCall + 8, dns)
             #expect(call("OTConnect", ep, sndCall, 0) == 0)
-            let conn = accept(lfd, nil, nil)
+            let conn = retryingEINTR { accept(lfd, nil, nil) }
             defer { close(conn) }
             #expect(call("OTSnd", ep, cstr("from 68k"), 8, 0) == 8)
             var buf = [UInt8](repeating: 0, count: 16)
-            #expect(recv(conn, &buf, 16, 0) == 8 && String(decoding: buf[0..<8], as: UTF8.self) == "from 68k")
+            #expect(retryingEINTR { recv(conn, &buf, 16, 0) } == 8 && String(decoding: buf[0..<8], as: UTF8.self) == "from 68k")
             _ = "back".withCString { send(conn, $0, 4, 0) }
             let rbuf = block(16), flags = block(4)
             #expect(call("OTRcv", ep, rbuf, 16, flags) == 4 && cstring(at: rbuf, max: 4) == "back")

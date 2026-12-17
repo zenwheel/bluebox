@@ -116,7 +116,10 @@ GitHub Actions runs the same on every push and pull request
 `swift:6.4.2-noble` with `deps.sh --ci`'s packages: the release build and
 the tests' build, failing on any warning, `swift test`, and the state map's
 check (`scripts/linux/ci.sh` has the steps; `linux.sh ci [STEP...]` runs
-them here). Pushes to main, tags and runs started by hand also build the
+them here). x86_64 emulated by Rosetta on a Mac tests with Swift's crash
+backtraces off, as a backtrace there can hold the run open for ever;
+`SWIFT_BACKTRACE=enable=yes sh scripts/linux/linux.sh ci test` turns them
+back on. Pushes to main, tags and runs started by hand also build the
 Arch and Debian packages (`package.sh arch`, `deb`, `repo`, `test-arch`,
 `test-deb`) and keep them as the run's artifacts. Tests that need the
 corpus skip themselves without it.

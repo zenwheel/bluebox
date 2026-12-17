@@ -106,13 +106,12 @@ extension BlueBox {
             return String(decoding: got, as: UTF8.self)
         }
 
-        /// CMStatus until that much has come in (or a second passes).
+        /// CMStatus until that much has come in (or 10 seconds pass).
         func waitForData(_ h: UInt32, _ n: UInt32) -> UInt32 {
             let sizes = tb_NewPtr(32, false, true), flags = tb_NewPtr(4, false, true)
-            for _ in 0..<100 {
+            waitUntil(every: 10000) {
                 #expect(ctb(0x0110, [.l(h), .l(sizes), .l(flags)]) == 0)
-                if rd32(sizes) >= n { break }
-                usleep(10000)
+                return rd32(sizes) >= n
             }
             return rd32(sizes)
         }
@@ -187,7 +186,7 @@ extension BlueBox {
             defer { close(lfd) }
             let h = newConnection("TCP Tool", "Host 127.0.0.1 Port \(port) Telnet False")
             #expect(ctb(0x010B, [.l(h), .b(false), .l(0), .l(600)]) == 0) // CMOpen
-            let conn = accept(lfd, nil, nil)
+            let conn = retryingEINTR { accept(lfd, nil, nil) }
             #expect(conn >= 0)
             defer { close(conn) }
 
@@ -219,10 +218,7 @@ extension BlueBox {
             wr32(count, 4)
             #expect(ctb(0x0111, [.l(h), .l(buf), .l(count), .w(1), .b(true), .l(done), .l(UInt32(bitPattern: -1)), .l(0)]) == 0)
             send(conn, "$ ok")
-            for _ in 0..<100 where completions == 0 {
-                usleep(10000)
-                ctb_poll()
-            }
+            waitUntil(every: 10000, step: { ctb_poll() }) { completions != 0 }
             #expect(completions == 1)
             #expect(rd32(rd32(h) + UInt32(ConnRecord_asyncCount_off)) == 4)
             #expect(String(decoding: (0..<4).map { rd8(buf + $0) }, as: UTF8.self) == "$ ok")
@@ -230,10 +226,9 @@ extension BlueBox {
             // The other end goes: the connection isn't open any more.
             close(conn)
             let sizes = tb_NewPtr(32, false, true), flags = tb_NewPtr(4, false, true)
-            for _ in 0..<100 {
+            waitUntil(every: 10000) {
                 ctb(0x0110, [.l(h), .l(sizes), .l(flags)])
-                if rd32(flags) & 2 == 0 { break }
-                usleep(10000)
+                return rd32(flags) & 2 == 0
             }
             #expect(rd32(flags) & 2 == 0)
             #expect(ctb(0x010E, [.l(h), .b(false), .l(0), .l(0), .b(true)]) == 0) // CMClose
@@ -250,7 +245,7 @@ extension BlueBox {
             let h = newConnection("Serial Tool", "Baud 57600 Port \"Modem Port\"")
             #expect(ctb(0x010B, [.l(h), .b(false), .l(0), .l(0)]) == 0)
             #expect(rd8(0x290) != 0xFF) // the modem port in use
-            let conn = accept(lfd, nil, nil)
+            let conn = retryingEINTR { accept(lfd, nil, nil) }
             defer { close(conn) }
             write(h, "ATZ")
             #expect(receive(conn, 3) == "ATZ")
@@ -272,7 +267,7 @@ extension BlueBox {
             start()
             let h = newConnection("Apple Modem Tool", "PhoneNumber \"127.0.0.1:\(port)\"")
             #expect(ctb(0x010B, [.l(h), .b(false), .l(0), .l(600)]) == 0)
-            let conn = accept(lfd, nil, nil)
+            let conn = retryingEINTR { accept(lfd, nil, nil) }
             defer { close(conn) }
             send(conn, "BBS")
             #expect(waitForData(h, 3) == 3)

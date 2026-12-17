@@ -45,11 +45,10 @@ extension BlueBox {
         /// Polls until the text arrives (or a second passes).
         func waitFor(_ ref: Int16, _ text: String) -> String {
             var got = ""
-            for _ in 0..<100 where !got.contains(text) {
-                usleep(10000)
+            waitUntil(every: 10000, step: {
                 serial_poll()
                 got += available(ref)
-            }
+            }) { got.contains(text) }
             return got
         }
 

@@ -87,7 +87,7 @@ extension BlueBox {
             wr32(cs + UInt32(TCPOpenPB_remoteHost_off), 0x7F00_0001)
             wr16(cs + UInt32(TCPOpenPB_remotePort_off), port)
             #expect(control(pb, 32) == 0) // TCPActiveOpen
-            let conn = accept(lfd, nil, nil)
+            let conn = retryingEINTR { accept(lfd, nil, nil) }
             #expect(conn >= 0)
             defer { close(conn) }
 
@@ -99,7 +99,7 @@ extension BlueBox {
             wr32(cs + UInt32(TCPSendPB_wdsPtr_off), wds)
             #expect(control(pb, 34) == 0) // TCPSend
             var got = [UInt8](repeating: 0, count: 16)
-            #expect(recv(conn, &got, 16, 0) == 5)
+            #expect(retryingEINTR { recv(conn, &got, 16, 0) } == 5)
             #expect(String(decoding: got.prefix(5), as: UTF8.self) == "hello")
 
             _ = "world".withCString { send(conn, $0, 5, 0) }
@@ -158,7 +158,7 @@ extension BlueBox {
             wr32(cs + UInt32(TCPOpenPB_remoteHost_off), 0x7F00_0001)
             wr16(cs + UInt32(TCPOpenPB_remotePort_off), port)
             #expect(control(pb, 32) == 0) // TCPActiveOpen
-            let conn = accept(lfd, nil, nil)
+            let conn = retryingEINTR { accept(lfd, nil, nil) }
             defer { close(conn) }
 
             let cmd = "PORT 127,0,0,1,\(dataPort >> 8),\(dataPort & 0xFF)\r\n"

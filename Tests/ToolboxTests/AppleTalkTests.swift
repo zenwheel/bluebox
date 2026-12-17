@@ -124,10 +124,7 @@ extension BlueBox {
         }
 
         func poll(until done: () -> Bool) {
-            for _ in 0..<200 where !done() {
-                usleep(2000)
-                appletalk_poll()
-            }
+            waitUntil(step: { appletalk_poll() }, done)
         }
 
         /// An ATP transaction to our own node: a request, the responder's
@@ -335,6 +332,34 @@ extension BlueBox {
                 #expect(e[22 + 8] == 9 && e[22 + 9] == node && e[22 + 10] == 0x80 && e[22 + 12] == 4) // to node 9 socket $80, AEP
                 #expect(e[22 + 13] == 2 && e[22 + 14] == 0x42) // an echo reply
             }
+        }
+
+        /// EtherTalk's device is closed once, by EtherTalk, when the mode
+        /// changed after it was opened: a restart in "local" used to close
+        /// it as LToUDP's socket and leave EtherTalk its number, which the
+        /// next restart in "bridge:" closed again, by then another
+        /// descriptor of the process's (the test run's own, once).
+        @Test func etherTalkDeviceIsClosedOnce() {
+            var fds: [Int32] = [0, 0]
+            #expect(socketpair(AF_UNIX, SOCK_DGRAM, 0, &fds) == 0)
+            // The device at a number no other descriptor takes meanwhile.
+            let dev: Int32 = 900
+            #expect(dup2(fds[0], dev) == dev)
+            close(fds[0])
+            defer { close(fds[1]); machine_set_appletalk("local") }
+            #expect(machine_set_appletalk("bridge:fake0"))
+            launchTestApp()
+            et_use_fake(dev, [0x02, 0, 0, 0, 0, 0x01])
+            _ = open(".MPP")
+            #expect(machine_set_appletalk("local"))
+            launchTestApp()
+            #expect(fcntl(dev, F_GETFD) == -1) // closed with the restart
+            // Its number taken again, by a descriptor that isn't AppleTalk's.
+            #expect(dup2(fds[1], dev) == dev)
+            defer { close(dev) }
+            #expect(machine_set_appletalk("bridge:fake0"))
+            launchTestApp()
+            #expect(fcntl(dev, F_GETFD) != -1)
         }
 
         #if canImport(Darwin) // AF_LINK addresses are the BSDs'

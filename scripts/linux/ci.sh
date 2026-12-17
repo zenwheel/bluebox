@@ -27,6 +27,13 @@
 # test fails the step instead of holding it for ever.  A build or test
 # killed (SIGKILL, as the kernel's out-of-memory killer does, or a
 # compiler's crash) is said to be so: fewer jobs want less memory.
+#
+# Under Rosetta (x86_64 emulated on an Arm Mac, BLUEBOX_LINUX_PLATFORM=
+# linux/amd64) Swift's crash backtraces are off unless SWIFT_BACKTRACE is
+# set: there a crashed process's other threads aren't stopped, and it can
+# end while swift-backtrace still reads it, which then waits for ever with
+# the run's output open, so swift test never ends.  A crash ends the run
+# at once, by its signal.
 
 set -eu
 
@@ -84,9 +91,21 @@ build() {
 	fi
 }
 
+# rosetta: true when this is x86_64 run by Rosetta (its own processor
+# name in /proc/cpuinfo).
+rosetta() {
+	[ "$(uname -m)" = x86_64 ] && grep -q '^vendor_id.*VirtualApple' /proc/cpuinfo 2>/dev/null
+}
+
 # run_tests ARGS...: swift test ARGS, within BLUEBOX_TEST_TIMEOUT.
 run_tests() {
 	limit=${BLUEBOX_TEST_TIMEOUT:-3h}
+	# No crash backtraces under Rosetta unless asked for (the heading says why).
+	if [ -z "${SWIFT_BACKTRACE+set}" ] && rosetta; then
+		SWIFT_BACKTRACE=enable=no
+		export SWIFT_BACKTRACE
+		echo "ci.sh: x86_64 under Rosetta: Swift's crash backtraces off (SWIFT_BACKTRACE=enable=no)" >&2
+	fi
 	status=0
 	timeout -k 1m "$limit" swift test --scratch-path "$scratch" ${BLUEBOX_LINUX_JOBS:+-j "$BLUEBOX_LINUX_JOBS"} "$@" || status=$?
 	case $status in

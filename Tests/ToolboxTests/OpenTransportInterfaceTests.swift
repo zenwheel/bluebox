@@ -416,8 +416,9 @@ extension BlueBox {
         }
 
         /// The first frame the other run hears that until likes (Blue Box polled meanwhile).
-        func segmentHear(_ fd: Int32, tries: Int = 200, until: ([UInt8]) -> Bool) -> [UInt8]? {
-            for _ in 0..<tries {
+        func segmentHear(_ fd: Int32, seconds: Double = 10, until: ([UInt8]) -> Bool) -> [UInt8]? {
+            let deadline = Date().addingTimeInterval(seconds)
+            repeat {
                 opentransport_poll()
                 var buf = [UInt8](repeating: 0, count: 2048)
                 let n = recv(fd, &buf, buf.count, 0)
@@ -427,7 +428,7 @@ extension BlueBox {
                     continue
                 }
                 usleep(5000)
-            }
+            } while Date() < deadline
             return nil
         }
 
@@ -471,7 +472,7 @@ extension BlueBox {
             // Not a router: nothing goes on.
             #expect(strioctl(ip, 0x6301, Array("ip_forwarding".utf8) + [0] + Array("0".utf8) + [0]).0 == 0)
             segmentSend(fd, station + macA + [0x08, 0x00] + datagram(ttl: 64))
-            #expect(segmentHear(fd, tries: 60) { isIP($0) && be($0, 30) == hostB } == nil)
+            #expect(segmentHear(fd, seconds: 0.3) { isIP($0) && be($0, 30) == hostB } == nil)
             // ip_forwarding set: IP asks for B's station, then sends it on with one less to live.
             #expect(strioctl(ip, 0x6301, Array("ip_forwarding".utf8) + [0] + Array("1".utf8) + [0]).0 == 0)
             segmentSend(fd, station + macA + [0x08, 0x00] + datagram(ttl: 64))
@@ -518,18 +519,19 @@ extension BlueBox {
         }
 
         /// What a host socket got (a while allowed, the run polled meanwhile), and who from.
-        func hostHeard(_ fd: Int32, tries: Int = 200) -> ([UInt8], sockaddr_in)? {
+        func hostHeard(_ fd: Int32, seconds: Double = 10) -> ([UInt8], sockaddr_in)? {
             var from = sockaddr_in()
             var flen = socklen_t(MemoryLayout<sockaddr_in>.size)
             var buf = [UInt8](repeating: 0, count: 2048)
-            for _ in 0..<tries {
+            let deadline = Date().addingTimeInterval(seconds)
+            repeat {
                 opentransport_poll()
                 let n = withUnsafeMutablePointer(to: &from) {
                     $0.withMemoryRebound(to: Darwin.sockaddr.self, capacity: 1) { recvfrom(fd, &buf, buf.count, 0, $0, &flen) }
                 }
                 if n >= 0 { return (Array(buf[0..<n]), from) }
                 usleep(5000)
-            }
+            } while Date() < deadline
             return nil
         }
 
@@ -592,14 +594,18 @@ extension BlueBox {
             func out(_ d: [UInt8]) { send(st, unitdata(mac + [0x08, 0x00]), d) }
             /// The next datagram to the station that suits (the run polled meanwhile).
             func heard(_ proto: UInt8, _ suits: ([UInt8]) -> Bool = { _ in true }) -> [UInt8]? {
-                for _ in 0..<300 {
+                var found: [UInt8]?
+                waitUntil(every: 5000) {
                     opentransport_poll()
                     while waiting(st) > 0 {
-                        if let d = receive(st).data, d.count >= 28, d[9] == proto, be(d, 16) == me, suits(d) { return d }
+                        if let d = receive(st).data, d.count >= 28, d[9] == proto, be(d, 16) == me, suits(d) {
+                            found = d
+                            return true
+                        }
                     }
-                    usleep(5000)
+                    return false
                 }
-                return nil
+                return found
             }
             func payload(_ d: [UInt8]) -> String {
                 let at = d[9] == 6 ? 20 + Int(d[32] >> 4) * 4 : 28
@@ -618,7 +624,7 @@ extension BlueBox {
             defer { close(ufd) }
             #expect(strioctl(ip, 0x6301, Array("ip_forwarding".utf8) + [0] + Array("0".utf8) + [0]).0 == 0)
             out(udp(localhost, uport, from: 4000, "not routed"))
-            #expect(hostHeard(ufd, tries: 40) == nil)
+            #expect(hostHeard(ufd, seconds: 0.2) == nil)
             #expect(strioctl(ip, 0x6301, Array("ip_forwarding".utf8) + [0] + Array("1".utf8) + [0]).0 == 0)
             out(udp(localhost, uport, from: 4000, "hello"))
             let first = hostHeard(ufd)
@@ -651,18 +657,18 @@ extension BlueBox {
             #expect(synack.map { be($0, 28) } == 1001 && valid(synack))
             let iss = synack.map { be($0, 24) } ?? 0
             var conn: Int32 = -1
-            for _ in 0..<200 where conn < 0 {
-                conn = accept(tfd, nil, nil)
-                if conn < 0 { usleep(5000) }
+            waitUntil(every: 5000) {
+                conn = retryingEINTR { accept(tfd, nil, nil) }
+                return conn >= 0
             }
             #expect(conn >= 0)
             out(tcp(tport, seq: 1001, ack: iss &+ 1, 0x18, "ping"))
             #expect(heard(6) { self.be($0, 28) == 1005 } != nil)
             var buf = [UInt8](repeating: 0, count: 16)
             var n = -1
-            for _ in 0..<200 where n < 0 {
+            waitUntil(every: 5000) {
                 n = recv(conn, &buf, 16, 0)
-                if n < 0 { usleep(5000) }
+                return n >= 0
             }
             #expect(n == 4 && Array(buf[0..<max(n, 0)]) == Array("ping".utf8))
             _ = Darwin.send(conn, "pong", 4, 0)
@@ -715,18 +721,19 @@ extension BlueBox {
             let call = block(40)
             wr32(call, alen); wr32(call + 4, alen); wr32(call + 8, dns)
             #expect(ot("OTConnect", ep, call, 0) == 0)
-            let conn = accept(lfd, nil, nil)
+            let conn = retryingEINTR { accept(lfd, nil, nil) }
             #expect(conn >= 0)
             defer { close(conn) }
             #expect(ot("OTSnd", ep, cstr("hello"), 5, 0) == 5)
             var heard = [UInt8](repeating: 0, count: 16)
-            #expect(recv(conn, &heard, 16, 0) == 5)
+            #expect(retryingEINTR { recv(conn, &heard, 16, 0) } == 5)
             _ = Array("world".utf8).withUnsafeBytes { Darwin.send(conn, $0.baseAddress, 5, 0) }
             let inb = block(64), flags = block(4)
             var got: UInt32 = 0
-            for _ in 0..<100 where got < 5 {
+            waitUntil(every: 10_000) {
                 let n = ot("OTRcv", ep, inb + got, 64 - got, flags)
-                if Int32(bitPattern: n) > 0 { got += n } else { usleep(10_000) }
+                if Int32(bitPattern: n) > 0 { got += n }
+                return got >= 5
             }
             #expect(got == 5 && get(inb, 5) == Array("world".utf8))
             #expect(ot("OTSndOrderlyDisconnect", ep) == 0)

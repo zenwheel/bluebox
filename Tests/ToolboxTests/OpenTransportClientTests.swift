@@ -233,10 +233,10 @@ extension BlueBox {
             let call = block(40)
             wr32(call, len); wr32(call + 4, len); wr32(call + 8, dns)
             #expect(ot("OTConnect", ep, call, 0) == 0)
-            let conn = accept(lfd, nil, nil)
+            let conn = retryingEINTR { accept(lfd, nil, nil) }
             defer { close(conn) }
             _ = "hello, buffers".withCString { send(conn, $0, 14, 0) }
-            usleep(30_000)
+            // (the endpoint is blocking: OTRcv waits for them)
             // Receive with kOTNetbufDataIsOTBufferStar: the address of an OTBuffer * given as the buffer.
             let slot = block(4), flags = block(4)
             let n = ot("OTRcv", ep, slot, 0xFFFF_FFFD, flags)
@@ -580,7 +580,7 @@ extension BlueBox {
             wr32(call + 12, olen); wr32(call + 16, olen); wr32(call + 20, obuf)
             #expect(ot("OTConnect", ep, call, 0) == 0)
             #expect(rd32(obuf + 12) == T_SUCCESS) // the option's status is written back
-            let conn = accept(lfd, nil, nil)
+            let conn = retryingEINTR { accept(lfd, nil, nil) }
             defer { close(conn) }
             let r = optMgmt(ep, T_CURRENT, [(INET_TCP, 1, long(0))])
             #expect(u32(r.options[0].value) == 1)
@@ -652,7 +652,7 @@ extension BlueBox {
         final class FakeDNS: @unchecked Sendable {
             let fd: Int32
             let port: UInt16
-            var running = true
+            private var thread: StubThread!
 
             init() {
                 let sock = socket(AF_INET, SOCK_DGRAM, 0)
@@ -671,12 +671,13 @@ extension BlueBox {
                 setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
                 fd = sock
                 port = UInt16(bigEndian: sa.sin_port)
-                Thread.detachNewThread { [self] in serve() }
+                thread = StubThread { [unowned self] t in serve(t) }
             }
 
+            /// Its thread ended before its socket is closed: a recvfrom on
+            /// the number after the close would read another descriptor's.
             func stop() {
-                running = false
-                usleep(150_000)
+                thread.finish()
                 close(fd)
             }
 
@@ -710,9 +711,9 @@ extension BlueBox {
                 }
             }
 
-            func serve() {
+            func serve(_ t: StubThread) {
                 var buf = [UInt8](repeating: 0, count: 600)
-                while running {
+                while !t.stop {
                     var from = sockaddr_in()
                     var flen = socklen_t(MemoryLayout<sockaddr_in>.size)
                     let n = withUnsafeMutablePointer(to: &from) {
@@ -952,14 +953,13 @@ extension BlueBox {
             #expect(ot("t_blocking", fd) == 0 && ot("t_isnonblocking", fd) == 0)
             #expect(ot("t_connect", fd, dnsCall(port), 0) == 0)
             #expect(ot("t_getstate", fd) == 5) // T_DATAXFER
-            let conn = accept(lfd, nil, nil)
+            let conn = retryingEINTR { accept(lfd, nil, nil) }
             defer { close(conn) }
             // t_snd and t_rcv count bytes.
             #expect(ot("t_snd", fd, cstr("XTI data"), 8, 0) == 8)
             var buf = [UInt8](repeating: 0, count: 16)
-            #expect(recv(conn, &buf, 16, 0) == 8 && String(decoding: buf[0..<8], as: UTF8.self) == "XTI data")
+            #expect(retryingEINTR { recv(conn, &buf, 16, 0) } == 8 && String(decoding: buf[0..<8], as: UTF8.self) == "XTI data")
             _ = "reply".withCString { send(conn, $0, 5, 0) }
-            usleep(20_000)
             let rbuf = block(16), flags = block(4)
             #expect(ot("t_rcv", fd, rbuf, 16, flags) == 5 && cstring(at: rbuf, max: 5) == "reply")
             // Non-blocking, with nothing to read: -1 and TNODATA.
@@ -968,7 +968,7 @@ extension BlueBox {
             #expect(ot("t_look", fd) == 0)
             // The peer's release is an event for t_look, TLOOK for t_rcv, and t_rcvrel takes it.
             shutdown(conn, SHUT_WR)
-            usleep(30_000)
+            waitUntil { ot("t_look", fd) == 0x80 }
             #expect(ot("t_look", fd) == 0x80) // T_ORDREL
             #expect(ot("t_rcv", fd, rbuf, 16, flags) == 0xFFFF_FFFF && tErrno() == 9) // TLOOK
             #expect(ot("t_rcvrel", fd) == 0)
@@ -1026,11 +1026,15 @@ extension BlueBox {
             gmemcpy(rd32(ud + 32), payload, 8)
             wr32(ud + 12, 0); wr32(ud + 16, 0)
             #expect(ot("t_sndudata", fd, ud) == 0)
-            usleep(20_000)
-            wr32(ud + 28, 0)
-            wr32(ud + 4, 0)
             let fl = block(4)
-            #expect(ot("t_rcvudata", fd, ud, fl) == 0)
+            var r: UInt32 = 0
+            waitUntil {
+                wr32(ud + 28, 0)
+                wr32(ud + 4, 0)
+                r = ot("t_rcvudata", fd, ud, fl)
+                return !(r == 0xFFFF_FFFF && tErrno() == 13) // TNODATA: not in yet
+            }
+            #expect(r == 0)
             #expect(rd32(ud + 28) == 8 && cstring(at: rd32(ud + 32), max: 8) == "datagram" && rd16(rd32(ud + 8) + 2) == port)
             // Nothing more: TNODATA.
             #expect(ot("t_nonblocking", fd) == 0)
@@ -1101,7 +1105,7 @@ extension BlueBox {
             let ep = openEndpoint("tcp")
             #expect(ot("OTSetBlocking", ep) == 0 && ot("OTBind", ep, 0, 0) == 0)
             #expect(ot("OTConnect", ep, dnsCall(port), 0) == 0)
-            let conn = accept(lfd, nil, nil)
+            let conn = retryingEINTR { accept(lfd, nil, nil) }
             defer { close(conn) }
             let buf = block(16), flags = block(4)
             // The cancel is waiting when the read finds nothing to read.
@@ -1184,22 +1188,27 @@ extension BlueBox {
             let ep = openEndpoint("tcp")
             #expect(ot("OTSetBlocking", ep) == 0 && ot("OTBind", ep, 0, 0) == 0)
             #expect(ot("OTConnect", ep, dnsCall(port), 0) == 0)
-            let conn = accept(lfd, nil, nil)
+            let conn = retryingEINTR { accept(lfd, nil, nil) }
             defer { close(conn) }
             // Sent expedited, it goes as TCP urgent data.  (The host's loopback loses a lone
             // urgent byte now and then, so only the call is checked, and that the connection
             // goes on working.)
             #expect(ot("OTSnd", ep, cstr("!"), 1, 2) == 1) // T_EXPEDITED
             #expect(ot("OTSnd", ep, cstr("ok"), 2, 0) == 2)
-            usleep(60_000)
+            var two = [UInt8](repeating: 0, count: 2)
+            #expect(waitUntil { recv(conn, &two, 2, Int32(MSG_DONTWAIT)) > 0 }) // ("!" may come first, or be lost)
             // Urgent data from the peer is T_EXDATA, and arrives flagged T_EXPEDITED.
             let buf = block(8), flags = block(4)
             var saw = false
             for _ in 0..<10 where !saw {
                 var one: UInt8 = 0x40
                 #expect(send(conn, &one, 1, Int32(MSG_OOB)) == 1)
-                usleep(60_000)
-                if ot("OTLook", ep) == 8 { // T_EXDATA
+                var look: UInt32 = 0
+                waitUntil(5) {
+                    look = ot("OTLook", ep)
+                    return look != 0
+                }
+                if look == 8 { // T_EXDATA
                     #expect(ot("OTRcv", ep, buf, 8, flags) == 1 && rd8(buf) == 0x40 && rd32(flags) & 2 != 0)
                     saw = true
                 } else {

@@ -65,7 +65,7 @@ extension BlueBox {
             let call = tb_NewPtr(40, false, true)
             wr32(call + 0, len); wr32(call + 4, len); wr32(call + 8, dns)
             #expect(ot("OTConnect", ep, call, 0) == 0)
-            let conn = accept(lfd, nil, nil)
+            let conn = retryingEINTR { accept(lfd, nil, nil) }
             #expect(conn >= 0)
             defer { close(conn) }
 
@@ -77,7 +77,7 @@ extension BlueBox {
             var buf = [UInt8](repeating: 0, count: 32)
             var got = 0
             while got < 14 {
-                let n = buf.withUnsafeMutableBytes { recv(conn, $0.baseAddress! + got, 32 - got, 0) }
+                let n = retryingEINTR { buf.withUnsafeMutableBytes { recv(conn, $0.baseAddress! + got, 32 - got, 0) } }
                 if n <= 0 { break }
                 got += n
             }
@@ -108,11 +108,12 @@ extension BlueBox {
             let call = tb_NewPtr(40, false, true)
             wr32(call + 0, len); wr32(call + 4, len); wr32(call + 8, dns)
             #expect(ot("OTConnect", ep, call, 0) == 0)
-            let conn = accept(lfd, nil, nil)
+            let conn = retryingEINTR { accept(lfd, nil, nil) }
             #expect(conn >= 0)
             _ = "page".withCString { send(conn, $0, 4, 0) }
+            shutdown(conn, SHUT_WR)
+            #expect(waitUntil { peerHasOurFIN(conn) }) // the page and the end both in
             close(conn)
-            usleep(50_000)
             #expect(ot("OTSetNonBlocking", ep) == 0)
             opentransport_poll() // the connection's own events, before the notifier
             #expect(ot("OTInstallNotifier", ep, tv, 0) == 0)

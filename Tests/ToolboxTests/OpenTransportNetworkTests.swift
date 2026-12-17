@@ -451,8 +451,9 @@ extension BlueBox {
 
         /// The frames the other run hears within a while (Blue Box's polled
         /// meanwhile), its own left out.
-        func segmentHear(_ fd: Int32, until: ([UInt8]) -> Bool) -> [UInt8]? {
-            for _ in 0..<200 {
+        func segmentHear(_ fd: Int32, seconds: Double = 10, until: ([UInt8]) -> Bool) -> [UInt8]? {
+            let deadline = Date().addingTimeInterval(seconds)
+            repeat {
                 opentransport_poll()
                 var buf = [UInt8](repeating: 0, count: 2048)
                 let n = recv(fd, &buf, buf.count, 0)
@@ -462,7 +463,7 @@ extension BlueBox {
                     continue
                 }
                 usleep(5000)
-            }
+            } while Date() < deadline
             return nil
         }
 
@@ -486,9 +487,10 @@ extension BlueBox {
             segmentSend(fd, [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF] + other + [0x88, 0xB5] + Array("from afar".utf8)
                         + [UInt8](repeating: 0, count: 37))
             var got: [UInt8]?
-            for _ in 0..<100 where got == nil {
+            waitUntil(every: 5000) {
                 opentransport_poll()
-                if waiting(s) > 0 { got = receive(s).data } else { usleep(5000) }
+                if waiting(s) > 0 { got = receive(s).data }
+                return got != nil
             }
             #expect(got.map { Array($0.prefix(9)) } == Array("from afar".utf8))
             // ...and the stream's reaches the other run.
@@ -664,7 +666,7 @@ extension BlueBox {
             ot_mib_test_udp(true, 0x7F00_0001, 53, payload, UInt32(payload.count))
             #expect(rd32(downs) == d + 1 && rd32(ups) == u + 1)
             // and none of it on the segment
-            #expect(segmentHear(fd) { $0.count > 14 + 9 && $0[14 + 9] == 17 } == nil)
+            #expect(segmentHear(fd, seconds: 1) { $0.count > 14 + 9 && $0[14 + 9] == 17 } == nil)
             #expect(ot("OTCfgBeginAreaModifications", db.ref, db.area, w) == 0)
             let acc2 = prefs(db, entities(db, rd32(w), "otnc", "tcp4")[0], write: true)
             #expect(ot("OTCfgDeletePrefs", acc2, fcc("crpt")) == 0)
@@ -840,7 +842,7 @@ extension BlueBox {
             let call = block(40)
             wr32(call, alen); wr32(call + 4, alen); wr32(call + 8, dns)
             #expect(ot("OTConnect", ep, call, 0) == 0)
-            let conn = accept(lfd, nil, nil)
+            let conn = retryingEINTR { accept(lfd, nil, nil) }
             #expect(conn >= 0)
             defer { close(conn) }
             let out = block(3000)
@@ -849,9 +851,10 @@ extension BlueBox {
             _ = reply.withUnsafeBytes { Darwin.send(conn, $0.baseAddress, 3000, 0) }
             let inb = block(4096), flags = block(4)
             var got: UInt32 = 0
-            for _ in 0..<50 where got < 3000 {
+            waitUntil(every: 10_000) {
                 let n = ot("OTRcv", ep, inb, 4096, flags)
-                if Int32(bitPattern: n) > 0 { got += n } else { usleep(10_000) }
+                if Int32(bitPattern: n) > 0 { got += n }
+                return got >= 3000
             }
             #expect(got == 3000)
             let during = mib(s)
@@ -902,8 +905,9 @@ extension BlueBox {
             let rud = block(36), raddr = block(16), rbuf = block(256)
             wr32(rud, 16); wr32(rud + 8, raddr); wr32(rud + 24, 256); wr32(rud + 32, rbuf)
             var reply: [UInt8] = []
-            for _ in 0..<20 where reply.isEmpty {
-                if ot("OTRcvUData", ep, rud, block(4)) == 0 { reply = get(rbuf, Int(rd32(rud + 28))) } else { usleep(20_000) }
+            waitUntil(every: 20_000) {
+                if ot("OTRcvUData", ep, rud, block(4)) == 0 { reply = get(rbuf, Int(rd32(rud + 28))) }
+                return !reply.isEmpty
             }
             #expect(reply.count == 20 + icmp.count)
             if reply.count == 20 + icmp.count {

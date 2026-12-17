@@ -390,20 +390,31 @@ extension BlueBox {
         }
 
         /// Its windows unseen (machine_set_host_visibility), the machine uses
-        /// a tenth of the host's time; the clock goes on all the same.
+        /// a tenth of the host's time; the clock goes on all the same.  What
+        /// it ran is measured against the same loop run seen, just before:
+        /// the thread's CPU clock is no measure on a loaded host (in a
+        /// virtual machine it counts the time the host took the core away),
+        /// and slices short beside the throttle's sixtieth keep its
+        /// overshoot (it looks at the end of a slice) small on a slow build.
         @Test func anUnseenMachineIsThrottledAndKeepsTime() throws {
             let loop = [0xD081, 0xE388, 0x5281]         // a computation, never idle
+            var n0: UInt64 = 0
+            let seen = try run(loop + [back(loop.count)], seconds: 0.3, host: true, chunk: 5000) {
+                n0 = machine_instruction_count()
+            }
+            let seenRate = Double(machine_instruction_count() - n0) / seen.wall
             var ticks0: UInt32 = 0
-            let r = try run(loop + [back(loop.count)], seconds: 0.6, host: true, chunk: 50000) {
+            let r = try run(loop + [back(loop.count)], seconds: 0.6, host: true, chunk: 5000) {
                 machine_set_host_visibility(2)
                 machine_advance_ticks()
                 ticks0 = rd32(UInt32(LM_Ticks))
+                n0 = machine_instruction_count()
             }
-            let used = r.cpu
+            let rate = Double(machine_instruction_count() - n0) / r.wall
             machine_set_host_visibility(0)
             let ticks = rd32(UInt32(LM_Ticks)) - ticks0
-            #expect(!r.halted)
-            #expect(used < r.wall * 0.3, "used \(used) s of \(r.wall)")
+            #expect(!seen.halted && !r.halted)
+            #expect(rate < seenRate * 0.3, "unseen \(rate) instructions a second, seen \(seenRate); CPU \(r.cpu) s of \(r.wall)")
             #expect(Double(ticks) > r.wall * 60 * 0.8, "\(ticks) ticks in \(r.wall) s")
         }
 

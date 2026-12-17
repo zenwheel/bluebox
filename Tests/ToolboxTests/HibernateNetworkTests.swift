@@ -238,7 +238,7 @@ extension BlueBox {
             wr32(active + 32 + UInt32(TCPOpenPB_remoteHost_off), 0x7F00_0001)
             wr16(active + 32 + UInt32(TCPOpenPB_remotePort_off), port)
             #expect(tb_PBControl(active, false) == 0)
-            let peer = accept(lfd, nil, nil)
+            let peer = retryingEINTR { accept(lfd, nil, nil) }
             #expect(peer >= 0)
             let rcvBuf = tb_NewPtr(64, false, true)
             let rcv = tcpPB(conn, 37, completion: done)                       // TCPRcv
@@ -268,10 +268,7 @@ extension BlueBox {
             let caller = connectTo(qport)
             #expect(caller >= 0)
             defer { close(caller) }
-            for _ in 0..<200 where completions.count < 2 {
-                usleep(2000)
-                mactcp_poll()
-            }
+            waitUntil(step: { mactcp_poll() }) { completions.count >= 2 }
             #expect(completions == [-23012, 0])
             for s in [udp, passive, conn] {
                 #expect(tb_PBControl(tcpPB(s, s == udp ? 24 : 42), false) == 0)   // released
@@ -291,7 +288,7 @@ extension BlueBox {
             wr32(active + 32 + UInt32(TCPOpenPB_remoteHost_off), 0x7F00_0001)
             wr16(active + 32 + UInt32(TCPOpenPB_remotePort_off), port)
             #expect(tb_PBControl(active, false) == 0)
-            let peer = accept(lfd, nil, nil)
+            let peer = retryingEINTR { accept(lfd, nil, nil) }
             #expect(peer >= 0)
             defer { close(peer) }
             let buf = tb_NewPtr(64, false, true)
@@ -356,7 +353,7 @@ extension BlueBox {
             wr32(again + 32 + UInt32(TCPOpenPB_remoteHost_off), 0x7F00_0001)
             wr16(again + 32 + UInt32(TCPOpenPB_remotePort_off), port2)
             #expect(tb_PBControl(again, false) == 0)
-            let peer = accept(lfd2, nil, nil)
+            let peer = retryingEINTR { accept(lfd2, nil, nil) }
             #expect(peer >= 0)
             close(peer)
             #expect(tb_PBControl(tcpPB(conn, 42), false) == 0)
@@ -432,7 +429,7 @@ extension BlueBox {
             let tcall = tb_NewPtr(40, false, true)
             wr32(tcall, 16); wr32(tcall + 4, 16); wr32(tcall + 8, rd32(tbind(port) + 8))
             #expect(ot("OTConnect", conn, tcall, 0) == 0)
-            let peer = accept(lfd, nil, nil)
+            let peer = retryingEINTR { accept(lfd, nil, nil) }
             #expect(peer >= 0)
             let tv = cfm_native_tvector(Self.notifier, "hibernate OT notifier")
             #expect(ot("OTInstallNotifier", conn, tv, 0) == 0)
@@ -451,7 +448,7 @@ extension BlueBox {
             #expect(ot("OTGetEndpointState", conn) == 2)                      // T_IDLE
             #expect(ot("OTSetBlocking", conn) == 0)
             #expect(ot("OTConnect", conn, tcall, 0) == 0)                     // and again
-            let again = accept(lfd, nil, nil)
+            let again = retryingEINTR { accept(lfd, nil, nil) }
             #expect(again >= 0)
             close(again)
 
@@ -514,7 +511,7 @@ extension BlueBox {
             wr32(tcall + 8, rd32(tbind(port2) + 8))
             #expect(ot("OTSetBlocking", conn) == 0)
             #expect(ot("OTConnect", conn, tcall, 0) == 0)                     // and again, by the program
-            let peer = accept(lfd2, nil, nil)
+            let peer = retryingEINTR { accept(lfd2, nil, nil) }
             #expect(peer >= 0)
             close(peer)
             #expect(ot("OTCloseProvider", conn) == 0)
@@ -536,10 +533,7 @@ extension BlueBox {
                 return rd8(buf + 5)
             }
             func pump(until done: () -> Bool) {
-                for _ in 0..<500 where !done() {
-                    usleep(1000)
-                    appletalk_poll()
-                }
+                waitUntil(every: 1000, step: { appletalk_poll() }, done)
             }
             let listener = endpoint("adsp"), worker = endpoint("adsp"), client = endpoint("adsp")
             let ls = atBind(listener, qlen: 1)
@@ -607,7 +601,7 @@ extension BlueBox {
             let tcall = tb_NewPtr(40, false, true)
             wr32(tcall, 16); wr32(tcall + 4, 16); wr32(tcall + 8, rd32(tbind(port) + 8))
             #expect(ot("OTConnect", conn, tcall, 0) == 0)
-            let peer = accept(lfd, nil, nil)
+            let peer = retryingEINTR { accept(lfd, nil, nil) }
             #expect(peer >= 0)
             defer { close(peer) }
             let buf = tb_NewPtr(64, false, true), flags = tb_NewPtr(4, false, true)
@@ -656,10 +650,7 @@ extension BlueBox {
         }
 
         func atPoll(until done: () -> Bool) {
-            for _ in 0..<500 where !done() {
-                usleep(2000)
-                appletalk_poll()
-            }
+            waitUntil(step: { appletalk_poll() }, done)
         }
 
         func entity(_ parts: [String], at p: UInt32) {
@@ -762,8 +753,9 @@ extension BlueBox {
 
             /// The DDP data of the frames to this node of a DDP type (the
             /// stack polled meanwhile).
-            func receive(type: UInt8, timeout ms: Int = 1000) -> [UInt8]? {
-                for _ in 0..<(ms / 2) {
+            func receive(type: UInt8, seconds: Double = 10) -> [UInt8]? {
+                let deadline = Date().addingTimeInterval(seconds)
+                repeat {
                     appletalk_poll()
                     var buf = [UInt8](repeating: 0, count: 2048)
                     while true {
@@ -773,7 +765,7 @@ extension BlueBox {
                         return Array(buf[12..<n])
                     }
                     usleep(2000)
-                }
+                } while Date() < deadline
                 return nil
             }
         }
@@ -1033,8 +1025,8 @@ extension BlueBox {
             return rd16(pb + 38)
         }
 
-        func ppcPump() {
-            for _ in 0..<100 { usleep(2000); ppc_toolbox_poll() }
+        func ppcPump(until done: () -> Bool) {
+            waitUntil(step: { ppc_toolbox_poll() }, done)
         }
 
         /// The PPC Toolbox resumed: a port listens again and a PPCInform
@@ -1051,7 +1043,7 @@ extension BlueBox {
             let start = tb_NewPtr(70, false, true)
             wr16(start + 38, a); wr32(start + 46, portName("HibB" + tag))
             #expect(tb_PPCStartSync(start) == 0)
-            ppcPump()
+            ppcPump { rd16(inform + 16) != 1 }
             #expect(rd16(inform + 16) == 0)
             let r = tb_NewPtr(70, false, true), buf = tb_NewPtr(64, false, true)
             wr32(r + 40, rd32(inform + 40)); wr32(r + 44, 64); wr32(r + 52, buf)
@@ -1068,7 +1060,7 @@ extension BlueBox {
             let again = tb_NewPtr(70, false, true)
             wr16(again + 38, a); wr32(again + 46, portName("HibB" + tag))
             #expect(tb_PPCStartSync(again) == 0)
-            ppcPump()
+            ppcPump { rd16(inform2 + 16) != 1 }
             #expect(rd16(inform2 + 16) == 0)
             for port in [a, b] {
                 let c = tb_NewPtr(64, false, true)
@@ -1113,11 +1105,10 @@ extension BlueBox {
 
         func serWait(_ ref: Int16, _ text: String) -> String {
             var got = ""
-            for _ in 0..<100 where !got.contains(text) {
-                usleep(10000)
+            waitUntil(every: 10000, step: {
                 serial_poll()
                 got += serAvailable(ref)
-            }
+            }) { got.contains(text) }
             return got
         }
 
@@ -1134,7 +1125,7 @@ extension BlueBox {
             defer { close(lfd) }
             serWrite(output, "ATDT127.0.0.1:\(port)\r")
             #expect(serWait(input, "CONNECT").contains("CONNECT"))
-            let conn = accept(lfd, nil, nil)
+            let conn = retryingEINTR { accept(lfd, nil, nil) }
             #expect(conn >= 0)
 
             let snap = hibernate(dir, "modem.bbhib")

@@ -110,6 +110,7 @@ static uint64_t hub_sent;   /* when a datagram last went to the hub */
 static int keepalive_ms = 20000;
 static char ifname[16]; /* the network interface for mode 2, or "" for the system's choice */
 BB_HOST static int fd = -1;
+BB_HOST static bool fd_et; /* fd is EtherTalk's device (ethertalk.c's to close) */
 static bb_host_value32 sender; /* from the process's ID: made again after a resume */
 static uint8_t node;
 static bool opened, selfsend, booted;
@@ -260,6 +261,7 @@ static bool open_link(void)
         if (!et_open(ifname))
             return false;
         fd = et_fd();
+        fd_et = true;
         return true;
     }
     if (fake_link)
@@ -301,6 +303,19 @@ static bool open_link(void)
     setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof loop);
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
     return true;
+}
+
+/* The link closed by what was opened, not by the mode now: the mode can
+ * change between (a test's "local" after "bridge:"), and a socket closed
+ * here while EtherTalk still held its number had EtherTalk close that
+ * number later, by then another descriptor of the process. */
+static void close_link(void)
+{
+    if (fd >= 0 && !fd_et)
+        close(fd);
+    fd = -1;
+    fd_et = false;
+    et_close(); /* EtherTalk's device, its own to close */
 }
 
 /* A frame from another node, or 0. */
@@ -1950,9 +1965,10 @@ void at_zone_multicast(const uint8_t *zone, int len, uint8_t out[6])
 /* Tests: LToUDP's datagrams (sender ID and LLAP frame) on a socket pair. */
 void at_use_fake(int sock)
 {
-    if (fd >= 0 && mode != 3 && !fake_link)
+    if (fd >= 0 && !fd_et && !fake_link)
         close(fd);
     fd = sock;
+    fd_et = false;
     fake_link = sock >= 0;
     if (sock >= 0)
         fcntl(sock, F_SETFL, fcntl(sock, F_GETFL) | O_NONBLOCK);
@@ -1978,9 +1994,10 @@ const char *appletalk_unresumable(void)
  * calls by their retries. */
 void appletalk_after_resume(void)
 {
-    if (fd >= 0 && mode != 3) /* (this process's own: a test resumed in the process that saved) */
+    if (fd >= 0 && !fd_et) /* (this process's own: a test resumed in the process that saved) */
         close(fd);
     fd = -1;
+    fd_et = false;
     if (!opened || !mode || mode == 3)
         return;
     if (!open_link()) {
@@ -2040,11 +2057,7 @@ const char *appletalk_set_active(bool on)
     } else if (!on && mode) {
         if (opened)
             at_transition_event(2 /* ATTransClose */, 0, false, 0);
-        if (fd >= 0 && mode != 3)
-            close(fd);
-        if (mode == 3)
-            et_close();
-        fd = -1;
+        close_link();
         opened = selfsend = use_failed = false;
         node = 0;
         nnames = 0;
@@ -2072,10 +2085,8 @@ uint8_t appletalk_node(void) { return node; }
 
 void appletalk_reset(void)
 {
-    if (booted && fd >= 0 && mode != 3)
-        close(fd);
-    if (booted && mode == 3)
-        et_close();
+    if (booted)
+        close_link();
     booted = true;
     fd = -1;
     fake_link = false;

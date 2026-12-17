@@ -38,7 +38,8 @@ import Testing
         let p = Process()
         p.executableURL = URL(fileURLWithPath: blueboxExecutable()!)
         // Far more instructions than it runs in the test's time.
-        p.arguments = ["run", app, "--headless", "--max", "1000000000000"]
+        // (--log seg: the program's segment loaded says it is running)
+        p.arguments = ["run", app, "--headless", "--max", "1000000000000", "--log", "seg"]
         var env = ProcessInfo.processInfo.environment
         env["HOME"] = dir
         env["BLUEBOX_LIBRARY"] = nil
@@ -54,8 +55,15 @@ import Testing
         p.standardError = handle
         p.standardInput = FileHandle.nullDevice
         try p.run()
-        // Running: the program's loop on the emulator thread.
-        usleep(1_500_000)
+        // Running: the program's loop on the emulator thread, once its code
+        // is loaded.  Waited for, not slept for: an emulated, loaded host
+        // can take seconds to get there, and a sleep there can end early
+        // (Rosetta interrupts it at another child's exit).
+        let running = waitUntil(60, every: 20_000) {
+            ((try? String(contentsOfFile: out, encoding: .utf8)) ?? "").contains("seg: loaded CODE 1")
+        }
+        #expect(running, "the program never ran")
+        usleep(200_000) // into its loop
         #expect(p.isRunning)
         let sent = Date()
         kill(p.processIdentifier, sig)

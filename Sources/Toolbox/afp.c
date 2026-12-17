@@ -362,9 +362,11 @@ static int tcp_connect(const char *where, char *err, size_t errlen)
         int r = connect(fd, a->ai_addr, a->ai_addrlen);
         if (r < 0 && errno == EINPROGRESS) {
             struct pollfd pf = { fd, POLLOUT, 0 };
-            int soerr = 0;
+            int soerr = 0, pr;
             socklen_t sl = sizeof soerr;
-            if (poll(&pf, 1, 10000) == 1 && !getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl) && !soerr)
+            while ((pr = poll(&pf, 1, 10000)) < 0 && errno == EINTR)
+                ; /* a signal is not the server refusing */
+            if (pr == 1 && !getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl) && !soerr)
                 r = 0;
             else
                 errno = soerr ? soerr : ETIMEDOUT;
