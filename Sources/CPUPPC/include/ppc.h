@@ -99,10 +99,11 @@ typedef struct ppc_jit_stats {
 } ppc_jit_stats;
 void ppc_jit_get_stats(ppc_jit_stats *s);
 /* x86-64: the processor features the JIT's lowering may use, the host's
- * less those `off` names ("fma", "avx2", "sse4", "ssse3", "vec"; NULL:
- * BLUEBOX_JIT_X64_OFF's), every translation dropped; returns
- * jit_x64_level's bits (1 SSSE3, 2 SSE4.1, 4 FMA3, 8 AVX2), or -1 on
- * other hosts.  For the tests, which try each. */
+ * less those `off` names ("fma", "avx2", "sse4", "ssse3", "bmi2", "movbe",
+ * "lahf", "vec"; NULL: BLUEBOX_JIT_X64_OFF's), every translation dropped;
+ * returns jit_x64_level's bits (1 SSSE3, 2 SSE4.1, 4 FMA3, 8 AVX2, 16
+ * BMI2, 32 MOVBE, 64 LAHF), or -1 on other hosts.  For the tests, which
+ * try each. */
 int ppc_jit_x64_features(const char *off);
 /* The most vector registers a translated block keeps in host registers
  * (n < 0: as many as it can; 0: none, each instruction then loading and

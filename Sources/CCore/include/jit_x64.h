@@ -72,12 +72,24 @@ void *jit_x64_keeping_call(jit_engine *e, int h, bool swap01);
 extern const char *g_jit_x64_why;
 extern bool g_jit_x64_why_vec;
 /* The processor features the lowering uses: the host's, less those `off`
- * names ("fma", "avx2", "sse4", "ssse3", as BLUEBOX_JIT_X64_OFF has them; NULL:
- * that variable's), so the tests can try each level on one machine; and
- * which it uses now.  SSE2 is always there.  "vec" turns the vector
- * lowering off (the interpreter then runs AltiVec inside the blocks), to
- * measure what it gains. */
-enum { JIT_X64_SSSE3 = 1, JIT_X64_SSE41 = 2, JIT_X64_FMA = 4, JIT_X64_AVX2 = 8 };
+ * names ("fma", "avx2", "sse4", "ssse3", "bmi2", "movbe", "lahf", as
+ * BLUEBOX_JIT_X64_OFF has them; NULL: that variable's), so the tests can
+ * try each level on one machine; and which it uses now.  SSE2 is always
+ * there.  "vec" turns the vector lowering off (the interpreter then runs
+ * AltiVec inside the blocks), to measure what it gains.  BMI2's shifts
+ * and rotates (shlx, shrx, sarx, rorx) leave the flags alone, so code
+ * between a compare and the branch on it needn't put the flags aside;
+ * movbe loads and stores the guest's big-endian words in one instruction;
+ * lahf and sahf put the flags back faster than popfq. */
+enum {
+    JIT_X64_SSSE3 = 1,
+    JIT_X64_SSE41 = 2,
+    JIT_X64_FMA = 4,
+    JIT_X64_AVX2 = 8,
+    JIT_X64_BMI2 = 16,
+    JIT_X64_MOVBE = 32,
+    JIT_X64_LAHF = 64
+};
 void jit_x64_features(const char *off);
 int jit_x64_level(void);
 

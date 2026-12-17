@@ -76,6 +76,19 @@ extension BlueBox {
             #expect(after.translated - before.translated >= 10000 && after.jitted > before.jitted)
         }
 
+        /// On x86-64 the same with each processor feature the lowering may
+        /// use for the integer code (BMI2, movbe, lahf and sahf) turned off
+        /// in turn, and all three.
+        @Test(arguments: ["bmi2", "movbe", "lahf", "bmi2,movbe,lahf"])
+        func jitOnX86_64WithoutEachFeature(_ off: String) {
+            guard ppc_jit_available(), ppc_jit_x64_features(off) >= 0 else { return }
+            defer { _ = ppc_jit_x64_features(nil) }
+            bootMachine()
+            var why = [CChar](repeating: 0, count: 1024)
+            let bad = ppc_jit_selftest(0x1234_5678, 5000, Self.codeAt, 0x6000_0000, &why, Int32(why.count))
+            #expect(bad == 0, "\(off): \(bad) mismatches; first: \(String(cString: why))")
+        }
+
         /// A store into the block being run (the next instruction but one)
         /// takes effect, as under the interpreter.
         @Test func jitSeesCodeItStoresAhead() {

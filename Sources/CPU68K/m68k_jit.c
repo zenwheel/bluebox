@@ -91,6 +91,11 @@ int cpu_jit_selftest_model(uint32_t seed, int blocks, uint32_t code_at, uint32_t
     snprintf(why, (size_t)whylen, "no JIT on this host");
     return -1;
 }
+int cpu_jit_x64_features(const char *off)
+{
+    (void)off;
+    return -1;
+}
 
 #else
 
@@ -2581,6 +2586,19 @@ uint32_t cpu_jit_pretranslate(cpu68k *c, uint32_t pc, uint32_t *ninsn)
 }
 
 void cpu_jit_cache_counts(uint64_t *records, uint64_t *bytes) { jit_engine_cache_counts(&E, records, bytes); }
+
+int cpu_jit_x64_features(const char *off)
+{
+#if defined(__x86_64__)
+    jit_x64_features(off);
+    if (E.ready)
+        jit_flush(&E);
+    return jit_x64_level();
+#else
+    (void)off;
+    return -1;
+#endif
+}
 
 /* ------------------------------------------------------------------ */
 /* Differential self-test */

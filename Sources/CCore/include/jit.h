@@ -189,6 +189,7 @@ typedef struct jit_ctx {
     _Alignas(16) uint64_t x64_vk[2][2]; /* pshufb's byte reversals in halfwords, words */
     uint64_t x64_nzcv[16];
     uint64_t x64_saved;
+    uint16_t x64_ahf[16]; /* sahf's flags (and V) for each NZCV */
 #endif
 } jit_ctx;
 

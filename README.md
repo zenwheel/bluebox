@@ -1338,14 +1338,16 @@ bluebox pretranslate "Bugdom"
 
 On x86-64 the translators' arm64 is turned into x86-64 as each block is
 installed, AltiVec's vector instructions into SSE2, or SSSE3, SSE4.1, FMA3
-and AVX2 where the processor has them; a block with something that step
-doesn't know runs in the interpreter, as do blocks with fused multiply-adds
-on a processor without FMA3 or with rounding on one without SSE4.1 (a
-block whose vector instructions it can't take runs them in the interpreter
-and the rest translated). `BLUEBOX_JIT_X64_DEBUG=1` prints why a block was
+and AVX2 where the processor has them, and the integer code takes BMI2's
+shifts (which leave the flags alone), movbe for the guest's big-endian
+loads and stores, and sahf where it has those; a block with something that
+step doesn't know runs in the interpreter, as do blocks with fused
+multiply-adds on a processor without FMA3 or with rounding on one without
+SSE4.1 (a block whose vector instructions it can't take runs them in the
+interpreter and the rest translated). `BLUEBOX_JIT_X64_DEBUG=1` prints why a block was
 left to the interpreter, `BLUEBOX_JIT_X64_OFF=fma,sse4` acts as if the
-processor lacked those (also `ssse3`, `avx2`, and `vec` for no vector
-lowering at all), and `BLUEBOX_JIT_X64_DUMP=FILE` writes each block's
+processor lacked those (also `ssse3`, `avx2`, `bmi2`, `movbe`, `lahf`,
+and `vec` for no vector lowering at all), and `BLUEBOX_JIT_X64_DUMP=FILE` writes each block's
 arm64 and x86-64 (for `capstone`):
 
 ```sh

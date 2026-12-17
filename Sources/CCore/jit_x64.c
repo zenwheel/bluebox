@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <cpuid.h>
 
 #include "a64.h"
 
@@ -56,7 +57,8 @@ static void b8(xb *b, uint64_t v)
 }
 
 /* An r/m operand: a register, or [base + index << scale + disp] (base -1:
- * rip-relative; index -1: none). */
+ * rip-relative; NOBASE: none; index -1: none). */
+enum { NOBASE = -2 };
 typedef struct rm {
     bool mem;
     int8_t reg, base, index;
@@ -82,6 +84,12 @@ static void modrm(xb *b, int reg, rm o)
     int r = reg & 7;
     if (!o.mem) {
         b1(b, 0xC0 | r << 3 | (o.reg & 7));
+        return;
+    }
+    if (o.base == NOBASE) { /* [index << scale + disp32] */
+        b1(b, r << 3 | 4);
+        b1(b, o.scale << 6 | (o.index & 7) << 3 | 5);
+        b4(b, (uint32_t)o.disp);
         return;
     }
     if (o.base < 0) {
@@ -243,6 +251,37 @@ static void nop_to(xb *b, unsigned align)
         b1(b, 0x90);
 }
 
+/* A VEX-encoded instruction (L 0): prefix pp (0 none, 1 66, 2 F3, 3 F2),
+ * opcode map mm (2 0F38, 3 0F3A), W, the operand in vvvv, then the opcode
+ * and ModRM. */
+static void vex(xb *b, int pp, int mm, bool w64, int v, unsigned op, int reg, rm o)
+{
+    int rbit = !(reg & 8), xbit = !(o.mem && o.index >= 0 && (o.index & 8));
+    int bbit = !(o.mem ? (o.base >= 0 && (o.base & 8)) : (o.reg & 8));
+    b1(b, 0xC4);
+    b1(b, (unsigned)(rbit << 7 | xbit << 6 | bbit << 5 | mm));
+    b1(b, (w64 ? 0x80u : 0) | (unsigned)((~v & 15) << 3) | (unsigned)pp);
+    b1(b, op);
+    modrm(b, reg, o);
+}
+/* BMI2, none of which changes the flags: d = s shifted by count register c
+ * (shlx, shrx, sarx: the count taken mod 32 or 64, as arm64's lslv, lsrv
+ * and asrv take theirs); d = s rotated right by n (rorx). */
+enum { SHLX = 1, SARX = 2, SHRX = 3 };
+static void shiftx(xb *b, bool x, int kind, int d, rm s, int c) { vex(b, kind, 2, x, c, 0xF7, d, s); }
+static void rorx(xb *b, bool x, int d, rm s, int n)
+{
+    vex(b, 3, 3, x, 0, 0xF0, d, s);
+    b1(b, (uint8_t)n);
+}
+/* movbe: a load (to register r) or store of 2, 4 or 8 bytes, reversed.  A
+ * 2-byte load leaves the register's upper bits as they were. */
+static void movbe(xb *b, int size, bool ld, int r, rm m)
+{
+    uint8_t op[3] = { 0x0F, 0x38, (uint8_t)(ld ? 0xF0 : 0xF1) };
+    enc(b, size == 2 ? 0x66 : 0, size == 8 ? W : 0, op, 3, r, m);
+}
+
 /* Forward rel8 jumps inside one instruction's lowering. */
 static uint32_t jcc8(xb *b, int cc)
 {
@@ -317,6 +356,88 @@ static void word_info(uint32_t w, uint8_t *use, uint8_t *def, int *flow, int32_t
     }
 }
 
+/* The general registers word w reads and writes, as bits (x31, the zero
+ * register, never); false for a word this doesn't know (vector ones),
+ * which is taken to read them all.  Branches read only (cbz's, tbz's, br's
+ * and blr's register); what an exit or a call reads besides is the
+ * liveness pass's (gp_live). */
+static uint32_t gbit(int r) { return r == 31 ? 0 : 1u << r; }
+static bool gp_rw(uint32_t w, uint32_t *use, uint32_t *def)
+{
+    int rd = w & 31, rn = (w >> 5) & 31, rm_ = (w >> 16) & 31;
+    *use = *def = 0;
+    if ((w & 0x9E000000u) == 0x0E000000u || (w & 0xDF000000u) == 0x5E000000u || (w & 0xFF000000u) == 0x9C000000u)
+        return false;
+    if ((w & 0x7F800000u) == 0x52800000u || (w & 0x7F800000u) == 0x12800000u) { /* movz, movn */
+        *def = gbit(rd);
+    } else if ((w & 0x7F800000u) == 0x72800000u) { /* movk */
+        *use = *def = gbit(rd);
+    } else if ((w & 0x1F000000u) == 0x0A000000u || (w & 0x1F200000u) == 0x0B000000u ||
+               (w & 0x1FE0FC00u) == 0x1A000000u || (w & 0x7FE0F000u) == 0x1AC02000u ||
+               (w & 0x7FE0F800u) == 0x1AC00800u || (w & 0xFFE00000u) == 0x13800000u ||
+               (w & 0x7FE00800u) == 0x1A800000u || (w & 0xFFE0FC00u) == 0x1B007C00u ||
+               (w & 0xFFE0FC00u) == 0x9B207C00u || (w & 0xFFE0FC00u) == 0x9BA07C00u) {
+        /* logic, add and sub, adc and sbc, shifts, divides, extr, csel, multiplies */
+        *use = gbit(rn) | gbit(rm_);
+        *def = gbit(rd);
+    } else if ((w & 0x1F000000u) == 0x11000000u) { /* add, sub immediate */
+        *use = gbit(rn);
+        *def = gbit(rd);
+    } else if ((w & 0x1F800000u) == 0x13000000u) { /* sbfm, bfm, ubfm */
+        *use = gbit(rn) | (((w >> 29) & 3) == 1 ? gbit(rd) : 0);
+        *def = gbit(rd);
+    } else if ((w & 0xFFFFFC00u) == 0x5AC00400u || (w & 0xFFFFFC00u) == 0x5AC00800u ||
+               (w & 0xFFFFFC00u) == 0x5AC01000u || (w & 0xFFFFFC00u) == 0xDAC00C00u) { /* rev16, rev, clz, rev64 */
+        *use = gbit(rn);
+        *def = gbit(rd);
+    } else if ((w & 0x3B000000u) == 0x39000000u || (w & 0x3B200C00u) == 0x38200800u) { /* ldr, str */
+        int size = 1 << (w >> 30), opc = (w >> 22) & 3;
+        bool fp = (w >> 26) & 1;
+        if (fp && size == 1 && opc >= 2)
+            opc -= 2;
+        *use = gbit(rn) | ((w & 0x3B000000u) == 0x39000000u ? 0 : gbit(rm_));
+        if (!fp) {
+            if (opc == 1)
+                *def = gbit(rd);
+            else
+                *use |= gbit(rd);
+        }
+    } else if ((w & 0x3BC00000u) == 0x29000000u || (w & 0x3BC00000u) == 0x29400000u) { /* ldp, stp */
+        *use = gbit(rn);
+        if (!((w >> 26) & 1)) {
+            uint32_t r = gbit(rd) | gbit((w >> 10) & 31);
+            if ((w >> 22) & 1)
+                *def = r;
+            else
+                *use |= r;
+        }
+    } else if ((w & 0xFC000000u) == 0x14000000u || (w & 0xFF000010u) == 0x54000000u) { /* b, b.cond */
+    } else if ((w & 0x7E000000u) == 0x34000000u || (w & 0x7E000000u) == 0x36000000u) { /* cbz, tbz */
+        *use = gbit(rd);
+    } else if ((w & 0xFF9FFC1Fu) == 0xD61F0000u) { /* br, blr, ret */
+        *use = gbit(rn);
+    } else if ((w & 0x9F000000u) == 0x10000000u) { /* adr */
+        *def = gbit(rd);
+    } else if ((w & 0xFFFFFFE0u) == 0xD53B4200u) { /* mrs nzcv */
+        *def = gbit(rd);
+    } else if ((w & 0xFFFFFFE0u) == 0xD51B4200u) { /* msr nzcv */
+        *use = gbit(rd);
+    } else if ((w & 0xFFFEFC00u) == 0x1E260000u || (w & 0xFFFEFC00u) == 0x9E660000u) { /* fmov to or from a w or x */
+        if ((w >> 16) & 1)
+            *use = gbit(rn);
+        else
+            *def = gbit(rd);
+    } else if ((w & 0xFFFFFC00u) == 0x1E780000u) { /* fcvtzs */
+        *def = gbit(rd);
+    } else if ((w & 0xFFFFFC00u) == 0x1E620000u) { /* scvtf */
+        *use = gbit(rn);
+    } else if ((w & 0xFF000000u) == 0x1E000000u || (w & 0xFF800000u) == 0x1F000000u) { /* the rest of the scalar FP */
+    } else {
+        return false;
+    }
+    return true;
+}
+
 /* ------------------------------------------------------------------ */
 /* Lowering */
 
@@ -339,6 +460,17 @@ typedef struct low {
     uint32_t nfix, capfix;
     const char *why;
     bool saved; /* the flags are in ctx.x64_saved, not in EFLAGS */
+    /* The general registers live after each word (read before they are
+     * written again), and how many low bits each may have set here (64:
+     * unknown), known along straight code. */
+    uint32_t *lgp;
+    uint8_t kw[32];
+    /* For a register at home in memory, another whose x86 register holds
+     * the same value (-1: none; read from that, not from memory), and
+     * whether all 64 bits (else the low 32) are the same; known along
+     * straight code until either is written. */
+    int8_t fwd[32];
+    bool fwd64[32];
     /* A vector instruction's xmm registers (jit_x64_vec.h): its operands'
      * homes, those taken as temporaries, and those borrowed from other
      * arm64 registers (kept in ctx.x64_vkeep until it ends). */
@@ -348,6 +480,7 @@ typedef struct low {
 } low;
 
 BB_HOST static bool have_fma, have_sse41, have_ssse3, have_avx2, have_vec, features_known;
+BB_HOST static bool have_bmi2, have_movbe, have_lahf;
 
 static void features_from(const char *off)
 {
@@ -357,6 +490,17 @@ static void features_from(const char *off)
     have_sse41 = __builtin_cpu_supports("sse4.1");
     have_fma = __builtin_cpu_supports("fma") && __builtin_cpu_supports("avx");
     have_avx2 = __builtin_cpu_supports("avx2");
+    have_bmi2 = __builtin_cpu_supports("bmi2");
+    have_movbe = __builtin_cpu_supports("movbe");
+    /* lahf and sahf in 64-bit mode (the first x86-64s lacked them) */
+    unsigned a, b, c, d;
+    have_lahf = __get_cpuid(0x80000001u, &a, &b, &c, &d) && (c & 1);
+    if (off && strstr(off, "bmi2"))
+        have_bmi2 = false;
+    if (off && strstr(off, "movbe"))
+        have_movbe = false;
+    if (off && strstr(off, "lahf"))
+        have_lahf = false;
     if (off && strstr(off, "avx2"))
         have_avx2 = false;
     if (off && strstr(off, "fma"))
@@ -385,7 +529,8 @@ int jit_x64_level(void)
 {
     features();
     return (have_ssse3 ? JIT_X64_SSSE3 : 0) | (have_sse41 ? JIT_X64_SSE41 : 0) | (have_fma ? JIT_X64_FMA : 0) |
-           (have_avx2 ? JIT_X64_AVX2 : 0);
+           (have_avx2 ? JIT_X64_AVX2 : 0) | (have_bmi2 ? JIT_X64_BMI2 : 0) | (have_movbe ? JIT_X64_MOVBE : 0) |
+           (have_lahf ? JIT_X64_LAHF : 0);
 }
 
 static bool fail(low *L, const char *why)
@@ -399,6 +544,125 @@ static home gph(low *L, int v) { return L->e->x64_gp[v]; }
 static home fph(low *L, int v) { return L->e->x64_fp[v]; }
 static rm hm(home h) { return h.reg >= 0 ? R(h.reg) : M(h.base, h.disp); }
 
+/* ---- what is known of the registers ---- */
+
+static int kwv(low *L, int v) { return v == 31 ? 0 : L->kw[v]; }
+static int bits_of(uint64_t v) { return v ? 64 - __builtin_clzll(v) : 0; }
+static int imin(int a, int b) { return a < b ? a : b; }
+static int imax(int a, int b) { return a > b ? a : b; }
+static void kw_forget(low *L)
+{
+    memset(L->kw, 64, sizeof L->kw);
+    memset(L->fwd, -1, sizeof L->fwd);
+}
+/* Before a word writing the registers in def: what was known of their
+ * values (as copies) goes. */
+static void fwd_kill(low *L, uint32_t def)
+{
+    for (int v = 0; v < 31; v++)
+        if ((def >> v & 1) || (L->fwd[v] >= 0 && (def >> L->fwd[v] & 1)))
+            L->fwd[v] = -1;
+}
+
+/* After word w: how many low bits of the register it writes may be set
+ * (so an orr of a register into bits another leaves clear is an add, and a
+ * 32-bit value can index memory as it is). */
+static void widths(low *L, uint32_t w)
+{
+    uint32_t use, def;
+    if (!gp_rw(w, &use, &def) || (w & 0xFFFFFC1Fu) == 0xD63F0000u) { /* (a call: anything) */
+        kw_forget(L);
+        return;
+    }
+    if (!def)
+        return;
+    int rd = w & 31, rn = (w >> 5) & 31, rm_ = (w >> 16) & 31;
+    bool x = w >> 31;
+    int ds = x ? 64 : 32, k = ds;
+    if ((w & 0x7F800000u) == 0x52800000u) { /* movz */
+        k = bits_of((uint64_t)((w >> 5) & 0xFFFF) << 16 * ((w >> 21) & 3));
+    } else if ((w & 0x7F800000u) == 0x72800000u) { /* movk */
+        k = imin(ds, imax(kwv(L, rd), 16 * (int)(((w >> 21) & 3) + 1)));
+    } else if ((w & 0x1F000000u) == 0x0A000000u) { /* logic */
+        int opc = (w >> 29) & 3, amount = (w >> 10) & 63;
+        if (!((w >> 21) & 1) && ((w >> 22) & 3) == 0) {
+            int m = imin(ds, kwv(L, rm_) + amount);
+            k = opc == 0 || opc == 3 ? imin(kwv(L, rn), m) : imax(kwv(L, rn), m);
+        }
+    } else if ((w & 0x1F200000u) == 0x0B000000u) { /* add, sub */
+        if (!((w >> 30) & 1) && ((w >> 22) & 3) == 0)
+            k = imin(ds, imax(kwv(L, rn), kwv(L, rm_) + (int)((w >> 10) & 63)) + 1);
+    } else if ((w & 0x1F000000u) == 0x11000000u) { /* add, sub immediate */
+        if (!((w >> 30) & 1))
+            k = imin(ds, imax(kwv(L, rn), bits_of(((w >> 10) & 0xFFF) << (((w >> 22) & 1) ? 12 : 0))) + 1);
+    } else if ((w & 0x1F800000u) == 0x13000000u) { /* bitfields */
+        int opc = (w >> 29) & 3, immr = (w >> 16) & 63, imms = (w >> 10) & 63;
+        if (opc == 2)
+            k = imms >= immr ? imin(imms - immr + 1, imax(0, kwv(L, rn) - immr))
+                             : imin(ds, imin(imms + 1, kwv(L, rn)) + ds - immr);
+        else if (opc == 1)
+            k = imms >= immr ? imax(kwv(L, rd), imms - immr + 1) : imax(kwv(L, rd), ds - immr + imms + 1);
+    } else if ((w & 0x7FE00800u) == 0x1A800000u) { /* csel, csinc */
+        k = imax(kwv(L, rn), kwv(L, rm_) + (int)((w >> 10) & 1));
+        k = imin(ds, k);
+    } else if ((w & 0x7FE0FC00u) == 0x1AC02400u) { /* lsrv */
+        k = kwv(L, rn);
+    } else if ((w & 0xFFFFFC00u) == 0x5AC01000u) { /* clz */
+        k = 6;
+    } else if ((w & 0x3B000000u) == 0x39000000u || (w & 0x3B200C00u) == 0x38200800u) { /* loads */
+        k = ds = 8 << (w >> 30);
+    } else if ((w & 0x3BC00000u) == 0x29400000u) { /* ldp */
+        k = ds = (w >> 31) ? 64 : 32;
+        if (((w >> 10) & 31) != 31)
+            L->kw[(w >> 10) & 31] = (uint8_t)k;
+    } else if ((w & 0xFFFFFFE0u) == 0xD53B4200u || (w & 0xFFFFFC00u) == 0x1E780000u) { /* mrs, fcvtzs */
+        k = 32;
+    } else if ((w & 0x9F000000u) == 0x10000000u) { /* adr */
+        k = ds = 64;
+    }
+    if (rd != 31)
+        L->kw[rd] = (uint8_t)imin(k, ds);
+}
+
+/* The x86 register holding register v's value (its home's, or a copy's,
+ * all 64 bits of it if x), or -1. */
+static int reg_of(low *L, int v, bool x)
+{
+    if (v == 31)
+        return -1;
+    if (gph(L, v).reg >= 0)
+        return gph(L, v).reg;
+    if (L->fwd[v] < 0 || (x && !L->fwd64[v]))
+        return -1;
+    return gph(L, L->fwd[v]).reg;
+}
+/* Register v's home in memory now holds what x86 register r does (all of
+ * it if full, else its low 32 bits): if r is another register's home,
+ * reads of v may take it from there. */
+static int owner(low *L, int r)
+{
+    for (int u = 0; u < 31; u++)
+        if (gph(L, u).reg == r)
+            return u;
+    return -1;
+}
+static void fwd_note(low *L, int v, int r, bool full)
+{
+    int u = owner(L, r);
+    if (v == 31 || gph(L, v).reg >= 0 || u < 0 || u == v)
+        return;
+    L->fwd[v] = (int8_t)u;
+    L->fwd64[v] = full;
+}
+/* Whether x86 register r's upper half is clear, r having been had from
+ * get(): the home (or a copy's) of a register with no more than 32 bits
+ * set, or loaded 32 bits wide. */
+static bool clean_after_get(low *L, int r, bool x)
+{
+    int u = owner(L, r);
+    return x || u < 0 || kwv(L, u) <= 32;
+}
+
 /* Register v (31: zero) into x86 register r. */
 static void load_to(low *L, int v, bool x, int r)
 {
@@ -407,18 +671,20 @@ static void load_to(low *L, int v, bool x, int r)
         return;
     }
     home h = gph(L, v);
-    if (h.reg == r)
+    int c = reg_of(L, v, x);
+    if (c == r)
         return; /* (a 32-bit use reads the low half only) */
-    if (h.reg >= 0)
-        mov_rr(&L->x, x, r, h.reg);
+    if (c >= 0)
+        mov_rr(&L->x, x, r, c);
     else
         load(&L->x, x && h.size == 8 ? 8 : 4, r, M(h.base, h.disp));
 }
-/* Register v in an x86 register: its home, or tmp loaded. */
+/* Register v in an x86 register: its home (or a copy's), or tmp loaded. */
 static int get(low *L, int v, bool x, int tmp)
 {
-    if (v != 31 && gph(L, v).reg >= 0)
-        return gph(L, v).reg;
+    int c = reg_of(L, v, x);
+    if (c >= 0)
+        return c;
     load_to(L, v, x, tmp);
     return tmp;
 }
@@ -427,9 +693,10 @@ static int get(low *L, int v, bool x, int tmp)
 static bool src_rm(low *L, int v, bool x, rm *o)
 {
     home h = gph(L, v);
-    if (v == 31 || (h.reg < 0 && x && h.size != 8))
+    if (v == 31 || (h.reg < 0 && x && h.size != 8 && reg_of(L, v, x) < 0))
         return false;
-    *o = hm(h);
+    int c = reg_of(L, v, x);
+    *o = c >= 0 ? R(c) : hm(h);
     return true;
 }
 /* x86 register r into register v: 64 bits, or the low 32 zero-extended
@@ -448,8 +715,10 @@ static bool put(low *L, int v, bool x, int r, bool clean)
         if (x)
             return fail(L, "a 64-bit write to a pinned word");
         store(&L->x, 4, r, M(h.base, h.disp));
+        fwd_note(L, v, r, clean);
         return true;
     }
+    fwd_note(L, v, r, x || clean);
     if (!x && !clean) {
         mov_rr(&L->x, false, R11, r);
         r = R11;
@@ -468,26 +737,62 @@ static int dst(low *L, int v)
 static bool homed(low *L, int v, int r) { return r >= 0 && v != 31 && gph(L, v).reg == r; }
 
 /* The flags while instructions that change x86's but not arm64's run:
- * put aside (pushfq) when a later instruction reads them, then read from
- * there (cond_to) by csets, csels and conditional branches, and put back
- * (popfq, slow) only where EFLAGS itself is wanted: an add or subtract
- * with carry, and every jump into code that reads them (where they are
- * always in EFLAGS). */
+ * put aside when a later instruction reads them, as four bytes, N Z C V
+ * (arm64's C, so x86's CF inverted), by setcc, which is quick everywhere
+ * (pushfq is slow, and under Rosetta very slow); then read from there
+ * (cond_to) by csets, csels and conditional branches, and put back only
+ * where EFLAGS itself is wanted: an add or subtract with carry, and every
+ * jump into code that reads them (where they are always in EFLAGS). */
 static rm saved_at(void) { return M(R15, (int32_t)offsetof(jit_ctx, x64_saved)); }
+static void put_aside(xb *b)
+{
+    static const uint8_t cc[4] = { XS_, XE, XAE, XO };
+    for (int k = 0; k < 4; k++)
+        e2(b, 0, 0, 0x90 + cc[k], 0, moff(saved_at(), k));
+}
 static void clobbers(low *L)
 {
     if (!L->live[L->i] || L->saved)
         return;
-    b1(&L->x, 0x9C);
-    e1(&L->x, 0, 0, 0x8F, 0, saved_at()); /* pop [saved] */
+    put_aside(&L->x);
     L->saved = true;
 }
+/* Whether this word's lowering must leave EFLAGS as they are (a later
+ * word reads the flags, and they aren't put aside). */
+static bool keep_flags(low *L) { return L->live[L->i] && !L->saved; }
+/* eax = the flags put aside as arm64's NZCV (N 8, Z 4, C 2, V 1); r11
+ * changes too.  (A byte at a time: a load wider than the stores before it
+ * would wait for them to reach the cache.) */
+static void saved_nzcv(xb *b)
+{
+    load(b, 1, RAX, saved_at());
+    for (int k = 1; k < 4; k++) {
+        load(b, 1, R11, moff(saved_at(), k));
+        lea(b, false, RAX, MX(R11, RAX, 1, 0));
+    }
+}
+/* EFLAGS from arm64's NZCV in eax: sahf for S Z C, an add for O (sahf
+ * leaves it); or popfq, slow, where there is no lahf and sahf. */
+static void flags_from_nzcv(low *L)
+{
+    xb *b = &L->x;
+    if (have_lahf) {
+        load(b, 2, RAX, MX(R15, RAX, 1, CTX(x64_ahf)));
+        b1(b, 0x04); /* add al, 0x7f: OF = V */
+        b1(b, 0x7F);
+        b1(b, 0x9E); /* sahf */
+    } else {
+        push_rm(b, MX(R15, RAX, 3, CTX(x64_nzcv)));
+        b1(b, 0x9D);
+    }
+}
+/* Put the flags back (uses rax and r11). */
 static void restore(low *L)
 {
     if (!L->saved)
         return;
-    push_rm(&L->x, saved_at());
-    b1(&L->x, 0x9D);
+    saved_nzcv(&L->x);
+    flags_from_nzcv(L);
     L->saved = false;
 }
 /* The flags word i reads, or that are read after it if it doesn't set them. */
@@ -515,36 +820,38 @@ static void cond_to(low *L, int c, int r)
         e2(b, 0, BYTE, 0xB6, r, R(r));
         return;
     }
-    /* From the flags put aside: SF bit 7, ZF 6, CF 0 (C inverted), OF 11. */
+    /* From the flags put aside: a byte each, N 0, Z 1, C 2, V 3. */
     rm m = saved_at();
-    int set; /* setz (0) or setnz (1) */
     switch (c >> 1) {
-    case 0: case 1: case 2: case 4: { /* eq ne, hs lo, mi pl, hi ls */
-        static const uint8_t bits[5] = { 0x40, 0x01, 0x80, 0, 0x41 };
-        e1(b, 0, 0, 0xF6, 0, m); /* test byte [saved], bits */
-        b1(b, bits[c >> 1]);
-        set = (c >> 1) == 1 || (c >> 1) == 4 ? (c & 1) : !(c & 1);
-        break;
+    case 0: case 1: case 2: case 3: { /* eq ne, hs lo, mi pl, vs vc */
+        static const int8_t at[4] = { 1, 2, 0, 3 };
+        load(b, 1, r, moff(m, at[c >> 1]));
+        if (c & 1)
+            alu_imm(b, false, XOR, R(r), 1);
+        return;
     }
-    case 3: /* vs vc */
-        e1(b, 0, 0, 0xF6, 0, moff(m, 1));
-        b1(b, 0x08);
-        set = !(c & 1);
+    case 4: /* hi ls: C above Z */
+        load(b, 1, r, moff(m, 2));
+        load(b, 1, R11, moff(m, 1));
+        alu(b, false, CMP, R(r), R11);
+        e2(b, 0, BYTE, (c & 1) ? 0x96 : 0x97, 0, R(r)); /* setbe, seta */
         break;
-    default: /* ge lt (N == V), gt le (also Z clear) */
-        load(b, 4, R11, m);
-        mov_rr(b, false, r, R11);
-        shift_imm(b, false, SHR, R(r), 4);
+    case 5: /* ge lt: N == V */
+        load(b, 1, r, m);
+        load(b, 1, R11, moff(m, 3));
+        alu(b, false, CMP, R(r), R11);
+        e2(b, 0, BYTE, (c & 1) ? 0x95 : 0x94, 0, R(r)); /* setne, sete */
+        break;
+    default: /* gt le: le is Z, or N != V */
+        load(b, 1, r, m);
+        load(b, 1, R11, moff(m, 3));
         alu(b, false, XOR, R(r), R11);
-        alu_imm(b, false, AND, R(r), 0x80);
-        if (c >= 12) {
-            alu_imm(b, false, AND, R(R11), 0x40);
-            alu(b, false, OR, R(r), R11);
-        }
-        set = c & 1;
-        break;
+        load(b, 1, R11, moff(m, 1));
+        alu(b, false, OR, R(r), R11);
+        if (!(c & 1))
+            alu_imm(b, false, XOR, R(r), 1);
+        return;
     }
-    e2(b, 0, BYTE, set ? 0x95 : 0x94, 0, R(r));
     e2(b, 0, BYTE, 0xB6, r, R(r));
 }
 
@@ -681,14 +988,30 @@ static bool lower_logic(low *L, uint32_t w)
     if (opc == 1 && rn == 31 && !inv && amount == 0) { /* mov */
         if (rd == 31)
             return true;
-        int d = dst(L, rd);
-        load_to(L, rm_, x, d);
-        if (!x && rm_ == rd && d != RAX)
-            mov_rr(b, false, d, d); /* mov w, w: the upper half cleared */
-        return put(L, rd, x, d, true);
+        int c = reg_of(L, rm_, x), s = get(L, rm_, x, dst(L, rd));
+        bool clean = c < 0 || clean_after_get(L, s, x);
+        if (rm_ != 31 && gph(L, rm_).reg < 0 && s == gph(L, rd).reg && s >= 0)
+            fwd_note(L, rm_, s, x || gph(L, rm_).size == 4);
+        return put(L, rd, x, s, clean);
     }
     bool sets = opc == 3;
     static const int op[4] = { AND, OR, XOR, AND };
+    if (!sets && !inv && shift == 0 && (opc == 1 || opc == 2) && rm_ != 31 && kwv(L, rn) <= amount &&
+        amount <= 4 && rd != 31) {
+        /* orr or eor of bits the other register has clear: an add, so lea,
+         * which leaves the flags */
+        int c = get(L, rm_, x, RCX), d = dst(L, rd);
+        if (amount <= 3) {
+            if (rn == 31)
+                lea(b, x, d, amount ? MX(NOBASE, c, amount, 0) : MX(c, -1, 0, 0));
+            else
+                lea(b, x, d, MX(get(L, rn, x, RAX), c, amount, 0));
+        } else { /* 16 = 8 + 8 */
+            lea(b, x, RAX, rn == 31 ? MX(NOBASE, c, 3, 0) : MX(get(L, rn, x, RAX), c, 3, 0));
+            lea(b, x, d, MX(RAX, c, 3, 0));
+        }
+        return put(L, rd, x, d, true);
+    }
     if (sets && rd == 31 && !inv && amount == 0 && rn != 31 && rm_ != 31) { /* tst */
         int a = get(L, rn, x, RAX);
         rm o;
@@ -780,6 +1103,11 @@ static bool lower_addsub_imm(low *L, uint32_t w)
     if (rn == 31 || (rd == 31 && !sets))
         return fail(L, "sp");
     if (!sets) {
+        home hd = gph(L, rd);
+        if (rd == rn && hd.reg < 0 && hd.size == (x ? 8 : 4) && !keep_flags(L)) {
+            alu_imm(b, x, sub ? SUB : ADD, M(hd.base, hd.disp), imm);
+            return true;
+        }
         int a = get(L, rn, x, RAX), d = dst(L, rd);
         lea(b, x, d, M(a, sub ? -imm : imm));
         return put(L, rd, x, d, true);
@@ -833,6 +1161,17 @@ static bool lower_shiftv(low *L, uint32_t w)
     bool x = w >> 31;
     int kind = (w >> 10) & 3, rd = w & 31, rn = (w >> 5) & 31, rm_ = (w >> 16) & 31;
     static const int k4[4] = { SHL, SHR, SAR, ROR };
+    if (have_bmi2 && kind != 3) { /* shlx, shrx, sarx: any registers, no flags */
+        static const int kx[3] = { SHLX, SHRX, SARX };
+        int c = get(L, rm_, false, RCX), d = dst(L, rd);
+        rm o;
+        if (!src_rm(L, rn, x, &o)) {
+            load_to(L, rn, x, RAX);
+            o = R(RAX);
+        }
+        shiftx(&L->x, x, kx[kind], d, o, c);
+        return put(L, rd, x, d, true);
+    }
     clobbers(L);
     load_to(L, rm_, false, RCX);
     load_to(L, rn, x, RAX);
@@ -875,6 +1214,125 @@ static bool lower_div(low *L, uint32_t w)
     return ok;
 }
 
+/* The width bits of register s from bit src_lsb, at bit `at` of an x86
+ * register (rcx, or s's own where it has nothing else set), the rest zero;
+ * with BMI2's shifts only if keep. */
+static int field_at(low *L, bool x, int s, int src_lsb, int width, int at, bool keep)
+{
+    xb *b = &L->x;
+    int ds = x ? 64 : 32;
+    bool narrow = src_lsb == 0 && kwv(L, s) <= width;
+    if (narrow && !at)
+        return get(L, s, x, RCX);
+    load_to(L, s, x, RCX);
+    if (!narrow) {
+        if (keep) {
+            if (ds - src_lsb - width) {
+                mov_imm(b, R11, (uint64_t)(ds - src_lsb - width));
+                shiftx(b, x, SHLX, RCX, R(RCX), R11);
+            }
+            mov_imm(b, R11, (uint64_t)(ds - width));
+            shiftx(b, x, SHRX, RCX, R(RCX), R11);
+        } else {
+            if (src_lsb)
+                shift_imm(b, x, SHR, R(RCX), src_lsb);
+            if (x && width > 31) {
+                mov_imm(b, R11, (1ull << width) - 1);
+                alu(b, true, AND, R(RCX), R11);
+            } else {
+                alu_imm(b, x, AND, R(RCX), (int32_t)((1u << width) - 1));
+            }
+        }
+    }
+    if (at && at <= 3) {
+        lea(b, x, RCX, MX(NOBASE, RCX, at, 0));
+    } else if (at && keep) {
+        mov_imm(b, R11, (uint64_t)at);
+        shiftx(b, x, SHLX, RCX, R(RCX), R11);
+    } else if (at) {
+        shift_imm(b, x, SHL, R(RCX), at);
+    }
+    return RCX;
+}
+
+/* x86 register d (rax or rdx, holding the destination's value) with the
+ * width bits of register s from bit src_lsb put in at bit dst_lsb, the
+ * rest of d kept: bfm.  The flags kept with BMI2 where they are read later
+ * (the field cleared by shifting it out, and the parts added), else
+ * changed.  Uses rcx and r11. */
+static void insert_field(low *L, bool x, int d, int s, int src_lsb, int dst_lsb, int width)
+{
+    xb *b = &L->x;
+    int ds = x ? 64 : 32;
+    bool keep = keep_flags(L);
+    if (keep && !have_bmi2) {
+        clobbers(L);
+        keep = false;
+    }
+    if (width == ds) {
+        load_to(L, s, x, d);
+        return;
+    }
+    int f = field_at(L, x, s, src_lsb, width, dst_lsb, keep);
+    if (keep) {
+        /* the field shifted out of d and back as zeros: at the bottom, at
+         * the top, or rotated to the bottom and back */
+        bool top = dst_lsb + width == ds, mid = dst_lsb && !top;
+        if (mid)
+            rorx(b, x, d, R(d), dst_lsb);
+        mov_imm(b, R11, (uint64_t)width);
+        shiftx(b, x, top ? SHLX : SHRX, d, R(d), R11);
+        shiftx(b, x, top ? SHRX : SHLX, d, R(d), R11);
+        if (mid)
+            rorx(b, x, d, R(d), ds - dst_lsb);
+        lea(b, x, d, MX(d, f, 0, 0));
+        return;
+    }
+    uint64_t keepm = ~(((1ull << width) - 1) << dst_lsb);
+    if (x) {
+        mov_imm(b, R11, keepm);
+        alu(b, true, AND, R(d), R11);
+    } else {
+        alu_imm(b, false, AND, R(d), (int32_t)(uint32_t)keepm);
+    }
+    alu(b, x, OR, R(d), f);
+}
+
+/* bfm into a register at home in memory, the field inside one of its
+ * bytes, halfwords or words, where the flags may change: an and and an or
+ * of that part in place. */
+static bool insert_in_memory(low *L, bool x, home hd, int s, int src_lsb, int dst_lsb, int width)
+{
+    xb *b = &L->x;
+    int u = 1;
+    while (u < 4 && dst_lsb / (8 * u) != (dst_lsb + width - 1) / (8 * u))
+        u *= 2;
+    int off = dst_lsb / (8 * u) * u, at = dst_lsb - 8 * off;
+    if (dst_lsb / (8 * u) != (dst_lsb + width - 1) / (8 * u) || off + u > hd.size || keep_flags(L))
+        return false;
+    int f = field_at(L, x, s, src_lsb, width, at, false);
+    rm m = M(hd.base, hd.disp + off);
+    uint32_t clear = ~(((1u << width) - 1) << at);
+    if (width == 32)
+        clear = 0;
+    if (u == 1) {
+        e1(b, 0, 0, 0x80, AND, m);
+        b1(b, (uint8_t)clear);
+        e1(b, 0, BYTE, 0x08, f, m); /* or byte [m], f8 */
+    } else if (u == 2) {
+        e1(b, 0x66, 0, 0x81, AND, m);
+        b1(b, (uint8_t)clear);
+        b1(b, (uint8_t)(clear >> 8));
+        e1(b, 0x66, 0, 0x09, f, m);
+    } else {
+        alu_imm(b, false, AND, m, (int32_t)clear);
+        alu(b, false, OR, m, f);
+    }
+    if (!x && hd.size == 8)
+        store_imm(b, 4, M(hd.base, hd.disp + 4), 0);
+    return true;
+}
+
 static bool lower_bitfield(low *L, uint32_t w)
 {
     xb *b = &L->x;
@@ -886,45 +1344,74 @@ static bool lower_bitfield(low *L, uint32_t w)
     if (opc != 1) { /* sbfm, ubfm */
         bool sgn = opc == 0;
         home hn = gph(L, rn);
+        int d = dst(L, rd);
         if (immr == 0 && (imms == 7 || imms == 15 || (imms == 31 && x))) {
             rm o = hn.reg >= 0 ? R(hn.reg) : M(hn.base, hn.disp);
             if (rn == 31) {
-                mov_imm(b, RAX, 0);
+                mov_imm(b, d, 0);
             } else if (imms == 31) {
                 if (sgn)
-                    e1(b, 0, W, 0x63, RAX, o);
+                    e1(b, 0, W, 0x63, d, o);
                 else
-                    load(b, 4, RAX, o);
+                    load(b, 4, d, o);
             } else {
-                e2(b, 0, (sgn && x ? W : 0) | BYTE, (sgn ? 0xBE : 0xB6) + (imms == 15), RAX, o);
+                e2(b, 0, (sgn && x ? W : 0) | BYTE, (sgn ? 0xBE : 0xB6) + (imms == 15), d, o);
             }
-            return put(L, rd, x, RAX, true);
+            return put(L, rd, x, d, true);
         }
         /* A byte-aligned field of a register at home in memory: loaded alone. */
         if (!sgn && imms >= immr && rn != 31 && hn.reg < 0 && immr % 8 == 0) {
             int width = imms - immr + 1;
             if ((width == 8 || width == 16 || width == 32) && immr / 8 + width / 8 <= hn.size) {
-                load(b, width / 8, RAX, M(hn.base, hn.disp + immr / 8));
-                return put(L, rd, x, RAX, true);
+                load(b, width / 8, d, M(hn.base, hn.disp + immr / 8));
+                return put(L, rd, x, d, true);
             }
         }
-        clobbers(L);
-        load_to(L, rn, x, RAX);
-        if (imms >= immr) {
-            int s1 = ds - 1 - imms, s2 = s1 + immr;
-            if (s1)
-                shift_imm(b, x, SHL, R(RAX), s1);
-            if (s2)
-                shift_imm(b, x, sgn ? SAR : SHR, R(RAX), s2);
-        } else {
-            int s1 = ds - 1 - imms, s2 = immr - 1 - imms;
-            if (s1)
-                shift_imm(b, x, SHL, R(RAX), s1);
-            if (s2)
-                shift_imm(b, x, sgn ? SAR : SHR, R(RAX), s2);
+        /* Two shifts: up to drop the bits above the field, down to put it
+         * in place (with its sign for sbfm); one where nothing is set above
+         * it. */
+        int s1 = ds - 1 - imms, s2 = imms >= immr ? s1 + immr : immr - 1 - imms;
+        int k1 = SHL, k2 = sgn ? SAR : SHR;
+        if (!sgn && kwv(L, rn) <= imms + 1) {
+            if (s2 >= s1) {
+                s2 -= s1;
+                s1 = 0;
+            } else {
+                s1 -= s2;
+                s2 = 0;
+            }
         }
-        bool ok = put(L, rd, x, RAX, true);
-        return ok;
+        if (s1 && !s2 && s1 <= 3) { /* lea: no flags */
+            lea(b, x, d, MX(NOBASE, get(L, rn, x, RCX), s1, 0));
+            return put(L, rd, x, d, true);
+        }
+        if (!s1 && !s2) {
+            load_to(L, rn, x, d);
+            return put(L, rd, x, d, false);
+        }
+        if (keep_flags(L) && have_bmi2) {
+            static const int kx[8] = { [SHL] = SHLX, [SHR] = SHRX, [SAR] = SARX };
+            rm o;
+            if (!src_rm(L, rn, x, &o)) {
+                load_to(L, rn, x, RCX);
+                o = R(RCX);
+            }
+            int first = s1 ? k1 : k2;
+            mov_imm(b, R11, (uint64_t)(s1 ? s1 : s2));
+            shiftx(b, x, kx[first], d, o, R11);
+            if (s1 && s2) {
+                mov_imm(b, R11, (uint64_t)s2);
+                shiftx(b, x, kx[k2], d, R(d), R11);
+            }
+            return put(L, rd, x, d, true);
+        }
+        clobbers(L);
+        load_to(L, rn, x, d);
+        if (s1)
+            shift_imm(b, x, k1, R(d), s1);
+        if (s2)
+            shift_imm(b, x, k2, R(d), s2);
+        return put(L, rd, x, d, true);
     }
     /* bfm: bfxil (a field to the bottom) or bfi (the bottom to a field) */
     int src_lsb, dst_lsb, width;
@@ -946,6 +1433,8 @@ static bool lower_bitfield(low *L, uint32_t w)
             store(b, width / 8, s, M(hd.base, hd.disp + dst_lsb / 8));
             if (!x && hd.size == 8)
                 store_imm(b, 4, M(hd.base, hd.disp + 4), 0);
+            if (width == 32 && (!x || hd.size == 4))
+                fwd_note(L, rd, s, clean_after_get(L, s, false));
             return true;
         }
         if (hd.reg >= 0 && dst_lsb == 0 && width < 32) {
@@ -956,34 +1445,39 @@ static bool lower_bitfield(low *L, uint32_t w)
             return true;
         }
     }
-    clobbers(L);
-    uint64_t mask = width == 64 ? ~0ull : (1ull << width) - 1;
-    load_to(L, rn, x, RCX);
-    if (src_lsb)
-        shift_imm(b, x, SHR, R(RCX), src_lsb);
-    if (width < ds) {
-        if (x && width > 31) {
-            mov_imm(b, R11, mask);
-            alu(b, true, AND, R(RCX), R11);
-        } else {
-            alu_imm(b, x, AND, R(RCX), (int32_t)mask);
-        }
-    }
-    if (dst_lsb)
-        shift_imm(b, x, SHL, R(RCX), dst_lsb);
+    if (hd.reg < 0 && width < 32 && insert_in_memory(L, x, hd, rn, src_lsb, dst_lsb, width))
+        return true;
     load_to(L, rd, x, RAX);
-    uint64_t keepm = ~(mask << dst_lsb);
-    if (!x)
-        keepm &= 0xFFFFFFFFu;
-    if (x) {
-        mov_imm(b, R11, keepm);
-        alu(b, true, AND, R(RAX), R11);
-    } else {
-        alu_imm(b, false, AND, R(RAX), (int32_t)(uint32_t)keepm);
-    }
-    alu(b, x, OR, R(RAX), RCX);
-    bool ok = put(L, rd, x, RAX, true);
-    return ok;
+    insert_field(L, x, RAX, rn, src_lsb, dst_lsb, width);
+    return put(L, rd, x, RAX, true);
+}
+
+/* ldrh wt, [xn, #o]; bfm wt, ws (a field of the halfword); strh wt, [xn,
+ * #o], the 68k's flags put in SR: one read and one write of the halfword,
+ * and wt's home written only if it is read later.  2 if fused (the two
+ * words after this one), 0 if not. */
+static int fuse_rmw16(low *L, uint32_t w, uint32_t w2, uint32_t w3)
+{
+    int rt = w & 31, rn = (w >> 5) & 31, rs = (w2 >> 5) & 31;
+    if ((w & 0xFFC00000u) != 0x79400000u || (w3 & 0xFFC00000u) != 0x79000000u ||
+        (w & 0x003FFFFFu) != (w3 & 0x003FFFFFu) || (w2 & 0xFFC00000u) != 0x33000000u || (int)(w2 & 31) != rt ||
+        rt == 31 || rs == rt || rn == rt || rn == 31 || gph(L, rn).reg < 0 || L->target[L->i + 1] ||
+        L->target[L->i + 2])
+        return 0;
+    int immr = (w2 >> 16) & 63, imms = (w2 >> 10) & 63;
+    if (immr > 31 || imms > 31)
+        return 0;
+    int src_lsb = imms >= immr ? immr : 0, dst_lsb = imms >= immr ? 0 : 32 - immr;
+    int width = imms >= immr ? imms - immr + 1 : imms + 1;
+    if (dst_lsb + width > 16)
+        return 0;
+    rm m = M(gph(L, rn).reg, (int32_t)(((w >> 10) & 0xFFF) * 2));
+    load(&L->x, 2, RDX, m);
+    insert_field(L, false, RDX, rs, src_lsb, dst_lsb, width);
+    store(&L->x, 2, RDX, m);
+    if (L->lgp[L->i + 2] & gbit(rt))
+        put(L, rt, false, RDX, true);
+    return 2;
 }
 
 static bool lower_extr(low *L, uint32_t w)
@@ -992,6 +1486,14 @@ static bool lower_extr(low *L, uint32_t w)
     int rd = w & 31, rn = (w >> 5) & 31, rm_ = (w >> 16) & 31, lsb = (w >> 10) & 63;
     if (lsb > 31)
         return fail(L, "extr");
+    if (rn == rm_ && lsb && rn != 31 && have_bmi2) { /* ror: rorx, no flags */
+        rm o;
+        if (!src_rm(L, rn, false, &o))
+            o = R(get(L, rn, false, RAX));
+        int d = dst(L, rd);
+        rorx(b, false, d, o, lsb);
+        return put(L, rd, false, d, true);
+    }
     clobbers(L);
     load_to(L, rm_, false, RAX);
     if (lsb) {
@@ -1048,26 +1550,38 @@ static bool lower_mul(low *L, uint32_t w)
     return ok;
 }
 
+static void bswap(xb *b, bool x, int r)
+{
+    if (x || (r & 8))
+        b1(b, 0x40 | (x ? 8 : 0) | ((r & 8) ? 1 : 0));
+    b1(b, 0x0F);
+    b1(b, 0xC8 + (unsigned)(r & 7));
+}
+
 static bool lower_bits(low *L, uint32_t w)
 {
     xb *b = &L->x;
     int rd = w & 31, rn = (w >> 5) & 31;
-    if ((w & 0xFFFFFC00u) == 0x5AC00800u) { /* rev */
-        load_to(L, rn, false, RAX);
-        b1(b, 0x0F); /* bswap eax */
-        b1(b, 0xC8);
-        return put(L, rd, false, RAX, true);
-    }
-    if ((w & 0xFFFFFC00u) == 0xDAC00C00u) { /* rev64 */
-        load_to(L, rn, true, RAX);
-        b1(b, 0x48);
-        b1(b, 0x0F);
-        b1(b, 0xC8);
-        return put(L, rd, true, RAX, true);
+    bool rev16 = (w & 0xFFFFFC00u) == 0x5AC00400u;
+    if ((w & 0xFFFFFC00u) == 0x5AC00800u || (w & 0xFFFFFC00u) == 0xDAC00C00u ||
+        (rev16 && (have_bmi2 || !keep_flags(L)))) { /* rev, rev64, rev16: in place */
+        bool x = w >> 31;
+        int d = dst(L, rd);
+        load_to(L, rn, x, d);
+        bswap(b, x, d);
+        if (rev16) {
+            if (have_bmi2) {
+                rorx(b, false, d, R(d), 16);
+            } else {
+                clobbers(L);
+                shift_imm(b, false, ROR, R(d), 16);
+            }
+        }
+        return put(L, rd, x, d, true);
     }
     clobbers(L);
     bool ok;
-    if ((w & 0xFFFFFC00u) == 0x5AC00400u) { /* rev16 */
+    if (rev16) {
         load_to(L, rn, false, RAX);
         b1(b, 0x0F);
         b1(b, 0xC8);
@@ -1187,7 +1701,9 @@ static bool base_reg(low *L, int rn, int *r)
     return true;
 }
 
-static bool lower_mem(low *L, uint32_t w)
+/* The memory operand of a load or store word, its size, and whether it
+ * loads and is FP (or q). */
+static bool mem_at(low *L, uint32_t w, rm *m, int *size_, bool *ld, bool *fp_)
 {
     int size = 1 << (w >> 30), opc = (w >> 22) & 3, rn = (w >> 5) & 31;
     bool fp = (w >> 26) & 1;
@@ -1197,20 +1713,84 @@ static bool lower_mem(low *L, uint32_t w)
     }
     if (opc > 1 || (fp && size < 4))
         return fail(L, "load form");
+    *size_ = size;
+    *ld = opc == 1;
+    *fp_ = fp;
     int base;
     if ((w & 0x3B000000u) == 0x39000000u) { /* unsigned offset */
         if (!base_reg(L, rn, &base))
             return false;
-        return lower_ldst(L, w, M(base, (int32_t)(((w >> 10) & 0xFFF) * (uint32_t)size)), size, opc == 1, fp);
+        *m = M(base, (int32_t)(((w >> 10) & 0xFFF) * (uint32_t)size));
+        return true;
     }
-    /* register offset, uxtw, unscaled */
+    /* register offset, uxtw, unscaled: the index as it is if its upper half
+     * is known to be clear */
     if (((w >> 13) & 7) != 2 || ((w >> 12) & 1))
         return fail(L, "register offset form");
     int rm_ = (w >> 16) & 31;
     if (!base_reg(L, rn, &base))
         return false;
-    load_to(L, rm_, false, RCX);
-    return lower_ldst(L, w, MX(base, RCX, 0, 0), size, opc == 1, fp);
+    int index = RCX;
+    if (rm_ != 31 && gph(L, rm_).reg >= 0 && kwv(L, rm_) <= 32)
+        index = gph(L, rm_).reg;
+    else
+        load_to(L, rm_, false, RCX);
+    *m = MX(base, index, 0, 0);
+    return true;
+}
+
+static bool lower_mem(low *L, uint32_t w)
+{
+    rm m;
+    int size;
+    bool ld, fp;
+    if (!mem_at(L, w, &m, &size, &ld, &fp))
+        return false;
+    return lower_ldst(L, w, m, size, ld, fp);
+}
+
+/* A big-endian load (ldr w or ldrh into a register, then rev or rev16 of
+ * it in place) as one movbe; and a store of a register just reversed, not
+ * read again, as one movbe of the register it was reversed from.  1 if
+ * fused (2 words), 0 if not, -1 if the lowering failed. */
+static bool is_ldst(uint32_t w) { return (w & 0x3B000000u) == 0x39000000u || (w & 0x3B200C00u) == 0x38200800u; }
+static int fuse_load_rev(low *L, uint32_t w, uint32_t w2)
+{
+    int rt = w & 31, sz = (int)(w >> 30);
+    bool rev = (w2 & 0xFFFFFC00u) == 0x5AC00800u, rev16 = (w2 & 0xFFFFFC00u) == 0x5AC00400u;
+    if (!have_movbe || !is_ldst(w) || ((w >> 26) & 1) || ((w >> 22) & 3) != 1 || rt == 31 ||
+        L->target[L->i + 1] || !((rev && sz == 2) || (rev16 && sz == 1)) || (int)(w2 & 31) != rt ||
+        (int)((w2 >> 5) & 31) != rt)
+        return 0;
+    rm m;
+    int size;
+    bool ld, fp;
+    if (!mem_at(L, w, &m, &size, &ld, &fp))
+        return -1;
+    int d = dst(L, rt);
+    movbe(&L->x, size, true, d, m);
+    if (size == 2)
+        e2(&L->x, 0, 0, 0xB7, d, R(d)); /* movzx d, d16 */
+    return put(L, rt, false, d, true) ? 1 : -1;
+}
+static int fuse_rev_store(low *L, uint32_t w, uint32_t w2)
+{
+    int rt = w & 31, rs = (w >> 5) & 31;
+    bool rev = (w & 0xFFFFFC00u) == 0x5AC00800u, rev16 = (w & 0xFFFFFC00u) == 0x5AC00400u;
+    int sz = (int)(w2 >> 30);
+    if (!have_movbe || !(rev || rev16) || !is_ldst(w2) || ((w2 >> 26) & 1) || ((w2 >> 22) & 3) != 0 ||
+        (int)(w2 & 31) != rt || rt == 31 || rs == 31 || L->target[L->i + 1] || (L->lgp[L->i + 1] & gbit(rt)) ||
+        !((rev && sz == 2) || (rev16 && sz == 1)) || (int)((w2 >> 5) & 31) == rt ||
+        ((w2 & 0x3B000000u) != 0x39000000u && (int)((w2 >> 16) & 31) == rt))
+        return 0;
+    rm m;
+    int size;
+    bool ld, fp;
+    int s = get(L, rs, false, RAX);
+    if (!mem_at(L, w2, &m, &size, &ld, &fp))
+        return -1;
+    movbe(&L->x, size, false, s, m);
+    return 1;
 }
 
 static bool lower_pair(low *L, uint32_t w)
@@ -1325,31 +1905,22 @@ static bool lower_mrs(low *L, uint32_t w)
 {
     xb *b = &L->x;
     int rt = w & 31;
-    clobbers(L);
-    if (L->saved) {
-        load(b, 8, RAX, saved_at());
+    if (!L->saved && !L->live[L->i]) { /* in registers, the flags free to change after */
+        static const uint8_t cc[4] = { XS_, XE, XAE, XO };
+        static const int8_t r[4] = { RAX, RCX, RDX, R11 };
+        for (int k = 0; k < 4; k++)
+            e2(b, 0, BYTE, 0x90 + cc[k], 0, R(r[k]));
+        for (int k = 0; k < 4; k++)
+            e2(b, 0, BYTE, 0xB6, r[k], R(r[k]));
+        for (int k = 1; k < 4; k++)
+            lea(b, false, RAX, MX(r[k], RAX, 1, 0));
     } else {
-        b1(b, 0x9C);
-        pop_r(b, RAX);
+        if (!L->saved)
+            clobbers(L);
+        saved_nzcv(b);
     }
-    mov_rr(b, false, RCX, RAX); /* N: bit 7 to 31 */
-    alu_imm(b, false, AND, R(RCX), 0x80);
-    shift_imm(b, false, SHL, R(RCX), 24);
-    mov_rr(b, false, R11, RAX); /* Z: bit 6 to 30 */
-    alu_imm(b, false, AND, R(R11), 0x40);
-    shift_imm(b, false, SHL, R(R11), 24);
-    alu(b, false, OR, R(RCX), R11);
-    mov_rr(b, false, R11, RAX); /* C: not CF, to 29 */
-    alu_imm(b, false, AND, R(R11), 1);
-    alu_imm(b, false, XOR, R(R11), 1);
-    shift_imm(b, false, SHL, R(R11), 29);
-    alu(b, false, OR, R(RCX), R11);
-    mov_rr(b, false, R11, RAX); /* V: bit 11 to 28 */
-    shift_imm(b, false, SHR, R(R11), 11);
-    alu_imm(b, false, AND, R(R11), 1);
-    shift_imm(b, false, SHL, R(R11), 28);
-    alu(b, false, OR, R(RCX), R11);
-    return put(L, rt, true, RCX, true);
+    shift_imm(b, false, SHL, R(RAX), 28);
+    return put(L, rt, true, RAX, true);
 }
 
 static bool lower_msr(low *L, uint32_t w)
@@ -1357,8 +1928,7 @@ static bool lower_msr(low *L, uint32_t w)
     xb *b = &L->x;
     load_to(L, w & 31, false, RAX);
     shift_imm(b, false, SHR, R(RAX), 28);
-    push_rm(b, MX(R15, RAX, 3, (int32_t)offsetof(jit_ctx, x64_nzcv)));
-    b1(b, 0x9D);
+    flags_from_nzcv(L);
     return true;
 }
 
@@ -1626,6 +2196,25 @@ static bool lower_fmov_imm(low *L, uint32_t w)
 
 #include "jit_x64_vec.h"
 
+/* ---- words lowered together ---- */
+
+/* How many words after word i are lowered with it (0: it is lowered
+ * alone), or -1 if the lowering failed. */
+static int fuse(low *L, uint32_t i)
+{
+    const uint32_t *c = L->ir;
+    if (i + 1 >= L->n)
+        return 0;
+    if (fuse_pair(L, c[i], c[i + 1]))
+        return 1;
+    int f = i + 2 < L->n ? fuse_rmw16(L, c[i], c[i + 1], c[i + 2]) : 0;
+    if (!f)
+        f = fuse_load_rev(L, c[i], c[i + 1]);
+    if (!f)
+        f = fuse_rev_store(L, c[i], c[i + 1]);
+    return f;
+}
+
 /* ---- one word ---- */
 
 static bool lower_word(low *L, uint32_t w)
@@ -1737,6 +2326,7 @@ BB_HOST static uint8_t *lbuf;
 BB_HOST static uint32_t lbuf_cap, meta_cap;
 BB_HOST static uint32_t *loff;
 BB_HOST static uint8_t *llive, *ltarget, *luse, *ldef;
+BB_HOST static uint32_t *lgp, *lgu, *lgd;
 BB_HOST static low Lstate;
 
 static bool grow(uint32_t n)
@@ -1756,7 +2346,16 @@ static bool grow(uint32_t n)
             luse = u;
         if (d)
             ldef = d;
-        if (!o || !a || !t || !u || !d)
+        uint32_t *g = d ? bb_host_realloc(lgp, cap * sizeof *g) : NULL;
+        if (g)
+            lgp = g;
+        uint32_t *gu = g ? bb_host_realloc(lgu, cap * sizeof *gu) : NULL;
+        if (gu)
+            lgu = gu;
+        uint32_t *gd = gu ? bb_host_realloc(lgd, cap * sizeof *gd) : NULL;
+        if (gd)
+            lgd = gd;
+        if (!o || !a || !t || !u || !d || !g || !gu || !gd)
             return false;
         meta_cap = cap;
     }
@@ -1769,6 +2368,50 @@ static bool grow(uint32_t n)
         lbuf_cap = want;
     }
     return true;
+}
+
+/* The general registers live after each word of the block (lgp): those
+ * read later before they are written.  Leaving (br) reads the pinned
+ * registers, x19-x23 and x0-x1 (the exit routine's), and a call (blr)
+ * x0-x5, x16, x17 and the pinned ones besides its own register. */
+static void gp_live(const jit_engine *e, const uint32_t *code, uint32_t n)
+{
+    uint32_t pins = 0;
+    for (int k = 0; k < e->npins; k++)
+        if (e->pins[k].kind != JIT_PIN_D)
+            pins |= gbit(e->pins[k].host);
+    uint32_t leaving = pins | 0x00F80000u | 3u, calling = pins | 0x3Fu | 3u << 16;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t w = code[i];
+        if ((ltarget[i] & 2) || !gp_rw(w, &lgu[i], &lgd[i])) {
+            lgu[i] = 0x7FFFFFFFu;
+            lgd[i] = 0;
+        }
+        if ((w & 0xFFFFFC1Fu) == 0xD61F0000u || (w & 0xFFFFFC1Fu) == 0xD65F0000u)
+            lgu[i] |= leaving;
+        else if ((w & 0xFFFFFC1Fu) == 0xD63F0000u)
+            lgu[i] |= calling;
+    }
+    memset(lgp, 0, (n + 1) * sizeof *lgp);
+    int32_t rel[1];
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (uint32_t k = n; k-- > 0;) {
+            int flow;
+            uint8_t use, def;
+            word_info(code[k], &use, &def, &flow, rel);
+            uint32_t out = 0;
+            int64_t t = (int64_t)k + rel[0];
+            if (flow == F_NEXT || flow == F_COND)
+                out |= k + 1 < n ? lgu[k + 1] | (lgp[k + 1] & ~lgd[k + 1]) : leaving;
+            if (flow == F_JUMP || flow == F_COND)
+                out |= t >= 0 && t < (int64_t)n ? lgu[t] | (lgp[t] & ~lgd[t]) : leaving;
+            if (out != lgp[k]) {
+                lgp[k] = out;
+                changed = true;
+            }
+        }
+    }
 }
 
 /* BLUEBOX_JIT_X64_DUMP=path: each block lowered, its arm64 words and
@@ -1856,8 +2499,11 @@ const uint8_t *jit_x64_lower(jit_engine *e, const uint32_t *code, uint32_t n, ui
             }
         }
     }
+    gp_live(e, code, n);
+    L->lgp = lgp;
     xb *b = &L->x;
 again:
+    kw_forget(L);
     for (uint32_t i = 0; i < n && !b->full; i++) {
         L->i = i;
         uint32_t w = code[i];
@@ -1872,15 +2518,26 @@ again:
             if (live_in(L, i))
                 restore(L);
             L->saved = false;
+            kw_forget(L);
         }
         if (i == dead_at || (w & 0x9F000000u) == 0x10000000u)
             nop_to(b, 4);
         loff[i] = b->n;
         bool first = i == 0;
-        if (i + 1 < n && fuse_pair(L, w, code[i + 1]))
-            loff[++i] = b->n;
-        else if (!lower_word(L, w))
+        uint32_t i0 = i;
+        if ((w & 0xFFFFFC1Fu) == 0xD63F0000u) /* (a call: anything) */
+            kw_forget(L);
+        else
+            fwd_kill(L, lgd[i] | (lgu[i] == 0x7FFFFFFFu ? 0x7FFFFFFFu : 0));
+        int f = fuse(L, i);
+        if (f < 0)
             break;
+        if (!f && !lower_word(L, w))
+            break;
+        while (f-- > 0)
+            loff[++i] = b->n;
+        for (uint32_t k = i0; k <= i; k++)
+            widths(L, code[k]);
         if (ldef[L->i] == FALL)
             L->saved = false;
         if (first)
@@ -1977,6 +2634,8 @@ static void set_homes(jit_engine *e)
         if (!(k & 2)) f |= 1;  /* C: not CF */
         if (k & 1) f |= 0x800; /* V: OF */
         e->ctx.x64_nzcv[k] = f;
+        /* sahf's AH (S Z C as EFLAGS has them) and, in AL, V */
+        e->ctx.x64_ahf[k] = (uint16_t)((f & 0xFF) << 8 | (k & 1));
     }
     e->ctx.x64_vk[0][0] = 0x0607040502030001ull;
     e->ctx.x64_vk[0][1] = 0x0E0F0C0D0A0B0809ull;

@@ -153,6 +153,26 @@ extension BlueBox {
             let bad = cpu_jit_selftest_model(0x1357_9BDF, 2000, 0x5000_0000, 0x6000_0000, model, cacr, &why, Int32(why.count))
             #expect(bad == 0, "\(model) CACR \(cacr): \(bad) mismatches; first: \(String(cString: why))")
         }
+
+        /// On x86-64 the lowering takes BMI2's shifts (which leave the flags,
+        /// so the CCR's bits can be put together while a branch still wants
+        /// them), movbe for the guest's big-endian loads and stores, and
+        /// sahf to put the flags back, where the processor has them; the
+        /// random blocks again with each turned off, and all three.
+        @Test(arguments: ["bmi2", "movbe", "lahf", "bmi2,movbe,lahf"])
+        func jitOnX86_64WithoutEachFeature(_ off: String) {
+            guard cpu_jit_available(), cpu_jit_x64_features(off) >= 0 else { return }
+            defer { _ = cpu_jit_x64_features(nil) }
+            bootMachine()
+            var why = [CChar](repeating: 0, count: 1024)
+            var bad = cpu_jit_selftest(0x2468_ACE1, 1000, 0x5000_0000, 0x6000_0000, &why, Int32(why.count))
+            #expect(bad == 0, "\(off): \(bad) mismatches; first: \(String(cString: why))")
+            for (model, cacr) in [(68000, 0), (68030, 0x11)] as [(Int32, UInt32)] {
+                bad = cpu_jit_selftest_model(0x1357_9BDF, 1000, 0x5000_0000, 0x6000_0000, model, cacr, &why,
+                                             Int32(why.count))
+                #expect(bad == 0, "\(off), \(model): \(bad) mismatches; first: \(String(cString: why))")
+            }
+        }
     }
 }
 

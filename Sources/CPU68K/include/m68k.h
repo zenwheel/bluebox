@@ -138,6 +138,12 @@ void cpu_jit_get_stats(cpu_jit_stats *s);
 uint32_t cpu_jit_pretranslate(cpu68k *c, uint32_t pc, uint32_t *ninsn);
 /* The translation cache file's blocks and bytes (0 without one). */
 void cpu_jit_cache_counts(uint64_t *records, uint64_t *bytes);
+/* x86-64: the processor features the JIT's lowering may use, the host's
+ * less those `off` names (as ppc_jit_x64_features: "bmi2", "movbe",
+ * "lahf", "fma", "sse4" ...; NULL: BLUEBOX_JIT_X64_OFF's), every
+ * translation dropped; returns jit_x64_level's bits, or -1 on other
+ * hosts.  For the tests, which try each. */
+int cpu_jit_x64_features(const char *off);
 /* Differential test: random blocks of the instructions the JIT translates,
  * run by the interpreter and by the JIT from the same state, registers and
  * a scratch area of memory (at `scratch`, 512 KB) compared.  Returns the
