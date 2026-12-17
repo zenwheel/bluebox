@@ -184,6 +184,93 @@ extension BlueBox {
             tb_DisposeWindow(w)
         }
 
+        #if canImport(QuartzCore) || os(Linux)
+        /// A swap into a window on the screen shown on the GPU (the Metal
+        /// presenter, or Linux's GTK host's): not read back, and drawn by
+        /// the presenter as the CPU's path shows it once it is in memory,
+        /// through the window's visible region (another window in front of
+        /// part of it), at 32 and 16 bits; and at the window's 1.5x and 2x
+        /// as the presenter draws the screen's memory after.
+        @Test func swapShownOnTheGPUAsInMemory() {
+            launchTestApp()
+            _ = initToolbox()
+            for depth: Int32 in [32, 16] {
+                #expect(qd_screen_set_depth(depth))
+                let w = tb_NewCWindow(0, rect(100, 100, 148, 164), 0, 1, 0, 0xFFFF_FFFF, 0, 0)
+                let front = tb_NewCWindow(0, rect(130, 140, 170, 200), 0, 1, 0, 0xFFFF_FFFF, 0, 0)
+                tb_SetPort(w)
+                let ctx = context()
+                #expect(gl("aglSetDrawable", [ctx, w]) == 1)
+                for scale in [1, 1.5, 2] {
+                    let r = shownOnTheGPU(90, 90, 120, 90, scale: scale) { triangle(ctx) }
+                    if let r {
+                        #expect(r.untouched, "read back at \(depth) bits")
+                        if scale == 1 {
+                            #expect(r.gpu == r.cpu, "the GPU's frame against the memory's at \(depth) bits")
+                            #expect(r.after == r.cpu)
+                            #expect(r.cpu != r.before, "the frame changed nothing")
+                        } else {
+                            #expect(r.gpu == r.after, "the GPU's frame against the memory's at \(depth) bits, \(scale)x")
+                        }
+                    }
+                }
+                #expect(gl("aglSetCurrentContext", [0]) == 1)
+                #expect(gl("aglDestroyContext", [ctx]) == 1)
+                tb_DisposeWindow(front)
+                tb_DisposeWindow(w)
+            }
+        }
+
+        /// A frame of colours that differ in every channel's low bits,
+        /// swapped.
+        func triangle(_ ctx: UInt32) {
+            gl("glClearColor", fp: [0.1, 0.2, 0.3, 1])
+            gl("glClear", [Self.GL_COLOR_BUFFER_BIT])
+            gl("glBegin", [Self.GL_TRIANGLES])
+            gl("glColor3f", fp: [0.9, 0.33, 0.05])
+            gl("glVertex2f", fp: [-1, -1])
+            gl("glColor3f", fp: [0.15, 0.8, 0.45])
+            gl("glVertex2f", fp: [1, -1])
+            gl("glColor3f", fp: [0.6, 0.1, 0.97])
+            gl("glVertex2f", fp: [-1, 1])
+            gl("glEnd")
+            #expect(gl("aglSwapBuffers", [ctx]) == 0)
+        }
+
+        /// A full screen at a size smaller than any Mac's keeps the
+        /// screen's size and its frame is scaled to fill it (by CopyBits,
+        /// to memory): shown on the GPU, not read back, scaled as CopyBits
+        /// scales it, pixel for pixel, at 32 and 16 bits, and at the
+        /// window's 1.5x and 2x as the presenter draws the memory after.
+        @Test func scaledFullScreenSwapShownOnTheGPUAsInMemory() {
+            launchTestApp()
+            _ = initToolbox()
+            var sw: Int32 = 0, sh: Int32 = 0
+            machine_screen_size(&sw, &sh)
+            for depth: Int32 in [32, 16] {
+                #expect(qd_screen_set_depth(depth))
+                let ctx = context()
+                #expect(gl("aglSetFullScreen", [ctx, 300, 220, 0, 0]) == 1)
+                for scale in [1, 1.5, 2] {
+                    let r = shownOnTheGPU(0, 0, sw, sh, scale: scale) { triangle(ctx) }
+                    if let r {
+                        #expect(r.untouched, "read back at \(depth) bits")
+                        if scale == 1 {
+                            #expect(r.gpu == r.cpu, "the GPU's scaled frame against the memory's at \(depth) bits")
+                            #expect(r.after == r.cpu)
+                            #expect(r.cpu != r.before, "the frame changed nothing")
+                        } else {
+                            #expect(r.gpu == r.after, "the GPU's scaled frame against the memory's at \(depth) bits, \(scale)x")
+                        }
+                    }
+                }
+                #expect(gl("aglSetDrawable", [ctx, 0]) == 1)
+                #expect(gl("aglSetCurrentContext", [0]) == 1)
+                #expect(gl("aglDestroyContext", [ctx]) == 1)
+            }
+        }
+        #endif
+
         /// An offscreen drawable's memory is the program's to read: its
         /// swap is there when the call returns, as before.
         @Test func offscreenSwapIsThereAtOnce() {

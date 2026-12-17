@@ -343,6 +343,41 @@ bool hostgl_collect_frame(hostgl_ctx *h, gaddr dst, uint32_t row_bytes)
     return true;
 }
 
+int hostgl_show_late(hostgl_ctx *h, const present_3d_place *p, const uint8_t *mask, int depth, int *ring)
+{
+    if (!h || !use(h))
+        return -1;
+    int r = bbgl_end_shown(h->ctx, p, mask, depth, ring);
+    unuse();
+    return r;
+}
+
+bool hostgl_shown_frame(hostgl_ctx *h, int ring, int x, int y, int width, int height, gaddr dst, uint32_t row_bytes)
+{
+    if (!h || !h->ctx || width <= 0 || height <= 0)
+        return false;
+    r3d_frame *f = bbgl_frame(h->ctx);
+    int fw = r3d_frame_width(f), fh = r3d_frame_height(f);
+    size_t need = (size_t)fw * (size_t)fh * 4;
+    if (need > frame_cap) {
+        uint32_t *n = bb_realloc(frame_px, need, BB_BYTES);
+        if (!n)
+            return false;
+        frame_px = n;
+        frame_cap = need;
+    }
+    r3d_shown_read(f, ring, frame_px);
+    if (dst)
+        frame_to_guest(frame_px, fw, fh, x, y, width, height, dst, row_bytes);
+    return true;
+}
+
+void hostgl_shown_hide(hostgl_ctx *h)
+{
+    if (h && h->ctx)
+        r3d_shown_hide(bbgl_frame(h->ctx));
+}
+
 static void lates_drop(hostgl_ctx *h)
 {
     for (int i = 0; i < MAX_CONTEXTS; i++)

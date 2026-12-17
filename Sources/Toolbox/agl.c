@@ -23,7 +23,9 @@
 #include <string.h>
 
 #include "hostgl.h"
+#include "present.h"
 #include "qd_internal.h"
+#include "r3d.h"
 #include "tb_internal.h"
 
 #define R(n) (c->gpr[3 + (n)])
@@ -389,6 +391,10 @@ BB_HOST static struct {
     int top, x;
     qrect s, d;
     gaddr clip;
+    /* Shown on the GPU, not read back (hostgl_show_late): its buffer, and
+     * the rectangle (x, y from the bottom, w, h) to read from it. */
+    bool shown;
+    int ring, rx, ry, rw, rh;
 } late;
 
 /* a's swap waiting, shown before its drawable or frame changes. */
@@ -906,6 +912,79 @@ static void present(actx *a)
     show_frame(a, s, d);
 }
 
+/* A swap for a window on the screen shown on the GPU without reading it
+ * back (lateframe.c, r3d_end_shown): where its CopyBits would have put it,
+ * scaled as CopyBits scales it (a full screen that keeps the screen's
+ * size), into the screen at 16 or 32 bits.  False: not so. */
+static bool shown_late(actx *a, int x, int y, int w, int h, int top, qrect s, qrect d)
+{
+    int dw = d.right - d.left, dh = d.bottom - d.top;
+    if (dw <= 0 || dh <= 0 || !r3d_can_show())
+        return false;
+    pixdst pd = qd_port_pixels(a->port);
+    if (!late_screen_dest(&pd))
+        return false;
+    uint64_t t0 = present_stats_on() ? present_now_ns() : 0;
+    /* CopyBits's clip: the port's visible region, its rectangle (show_frame
+     * clips to it), the destination and the pixels' bounds. */
+    hrgn clip, r;
+    hrgn_init(&clip);
+    hrgn_init(&r);
+    rgn_read(GrafPort_visRgn(a->port), &clip);
+    hrgn_rect(&r, qrect_get(a->port + GrafPort_portRect_off));
+    hrgn_op(&clip, &clip, &r, RGN_SECT);
+    hrgn_rect(&r, d);
+    hrgn_op(&clip, &clip, &r, RGN_SECT);
+    hrgn_rect(&r, pd.bounds);
+    hrgn_op(&clip, &clip, &r, RGN_SECT);
+    hrgn_free(&r);
+    /* The mask over the destination: each pixel CopyBits writes. */
+    uint8_t *mask = bb_host_calloc((size_t)dw * (size_t)dh, 1);
+    if (!mask) {
+        hrgn_free(&clip);
+        return false;
+    }
+    for (int dy = 0; dy < dh; dy++) {
+        int n = 0;
+        const int16_t *xs = hrgn_row(&clip, d.top + dy, &n);
+        for (int k = 0; xs && k < n; k += 2) {
+            int a0 = xs[k] > d.left ? xs[k] : d.left, b0 = xs[k + 1] < d.right ? xs[k + 1] : d.right;
+            if (b0 > a0)
+                memset(mask + (size_t)dy * (size_t)dw + (size_t)(a0 - d.left), 1, (size_t)(b0 - a0));
+        }
+    }
+    hrgn_free(&clip);
+    /* The one waiting before (another context's, or read back), put up
+     * first; this context's own shown so is replaced unread. */
+    if (late.a && !(late.a == a && late.shown && late.frame == a->frame))
+        agl_late_finish();
+    int ring = 0;
+    present_3d_place place = { d.left - pd.bounds.left, d.top - pd.bounds.top, dw, dh,
+                               s.left, s.top, s.right - s.left, s.bottom - s.top };
+    int r3 = hostgl_show_late(a->h, &place, mask, pd.depth, &ring);
+    bb_host_free(mask);
+    if (r3 < 0)
+        return false;
+    if (!late.a)
+        late.clip = tb_NewRgn();
+    late.a = a;
+    late.frame = a->frame;
+    late.top = top, late.x = x;
+    late.s = s;
+    late.d = d;
+    late.shown = true;
+    late.ring = ring;
+    late.rx = x, late.ry = y, late.rw = w, late.rh = h;
+    if (!r3) { /* ended but the presenter can't show it: into memory now */
+        agl_late_finish();
+        return true;
+    }
+    late_frame_shown();
+    if (t0)
+        present_stats_3d(1, 0, present_now_ns() - t0);
+    return true;
+}
+
 /* A swap shown a frame late (lateframe.c): a double-buffered context's,
  * for a window or the screen, its pixels read back while the program goes
  * on.  False: show it now. */
@@ -922,6 +1001,9 @@ static bool present_late(actx *a)
         return true;
     if (!frame_for(a))
         return true;
+    if (shown_late(a, x, y, w, h, top, s, d))
+        return true;
+    uint64_t t0 = present_stats_on() ? present_now_ns() : 0;
     gaddr clip = tb_NewRgn();
     if (!hostgl_read_late(a->h, x, y, w, h)) {
         if (clip)
@@ -935,7 +1017,10 @@ static bool present_late(actx *a)
     late.s = s;
     late.d = d;
     late.clip = clip;
+    late.shown = false;
     late_frame_queued();
+    if (t0)
+        present_stats_3d(0, 1, present_now_ns() - t0);
     return true;
 }
 
@@ -944,13 +1029,25 @@ void agl_late_finish(void)
     actx *a = late.a;
     if (!a)
         return;
+    uint64_t t0 = present_stats_on() ? present_now_ns() : 0;
     late.a = NULL;
     bool same = a->frame == late.frame && a->port && a->kind != DRAW_NONE && a->kind != DRAW_OFFSCREEN;
     uint32_t rb = (uint32_t)a->frame_w * 4;
-    if (hostgl_collect_frame(a->h, same ? PixMap_baseAddr(a->frame) + (uint32_t)late.top * rb + (uint32_t)late.x * 4 : 0,
-                             rb) &&
-        same)
+    gaddr at = same ? PixMap_baseAddr(a->frame) + (uint32_t)late.top * rb + (uint32_t)late.x * 4 : 0;
+    if (late.shown) {
+        /* Shown on the GPU: read back now, into the frame and the window,
+         * then no longer shown over them. */
+        if (same && hostgl_shown_frame(a->h, late.ring, late.rx, late.ry, late.rw, late.rh, at, rb))
+            show_frame_clipped(a, late.s, late.d, late.clip);
+        hostgl_shown_hide(a->h);
+        late.shown = false;
+        if (t0)
+            present_stats_3d(0, 1, present_now_ns() - t0);
+    } else if (hostgl_collect_frame(a->h, at, rb) && same) {
         show_frame_clipped(a, late.s, late.d, late.clip);
+        if (t0)
+            present_stats_3d(0, 0, present_now_ns() - t0);
+    }
     if (late.clip)
         tb_DisposeRgn(late.clip);
     late.clip = 0;

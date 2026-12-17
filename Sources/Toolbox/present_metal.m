@@ -84,7 +84,7 @@ static const char *shader_source =
     "  uint base_off; uint row_bytes;\n"
     "  int width; int height; int depth; int brightness; int lut_on; int sharp;\n"
     "  int has_shape; int shape_x; int shape_y; int shape_w; int shape_h; int has_desk;\n"
-    "  int cx0; int cy0; int cx1; int cy1; int has_kept;\n"
+    "  int cx0; int cy0; int cx1; int cy1; int has_kept; int has3d;\n"
     "};\n"
     "struct V { float4 pos [[position]]; };\n"
     "vertex V vs(uint i [[vertex_id]]) {\n"
@@ -92,9 +92,12 @@ static const char *shader_source =
     "  o.pos = float4(p * 2.0 - 1.0, 0.0, 1.0); return o;\n"
     "}\n"
     /* A pixel as machine_screen_rgba makes it: white off the screen. */
-    "static uint3 px(const device uchar *s, constant U &u, constant uint *clut, constant uchar *lut, int x, int y) {\n"
+    "static uint3 px(const device uchar *s, constant U &u, constant uint *clut, constant uchar *lut,\n"
+    "                texture2d<uint> l3d, int x, int y) {\n"
     "  uint3 c;\n"
+    "  uint4 l = u.has3d && x >= 0 && y >= 0 && x < u.width && y < u.height ? l3d.read(uint2(x, y)) : uint4(0);\n"
     "  if (x < 0 || y < 0 || x >= u.width || y >= u.height) c = uint3(255);\n"
+    "  else if (l.a) c = l.rgb;\n" /* a 3D frame shown on the GPU */
     "  else {\n"
     "    uint row = u.base_off + uint(y) * u.row_bytes;\n"
     "    if (u.depth == 32) { uint o = row + uint(x) * 4; c = uint3(s[o + 1], s[o + 2], s[o + 3]); }\n"
@@ -117,7 +120,7 @@ static const char *shader_source =
     /* The window's pixel: under a window in front (2), its own kept one,
      * white where it has none (machine_screen_rgba_bands). */
     "static uint3 pw(const device uchar *s, constant U &u, constant uint *clut, constant uchar *lut,\n"
-    "                texture2d<uint> shape, texture2d<uint> kept, int2 p) {\n"
+    "                texture2d<uint> shape, texture2d<uint> kept, texture2d<uint> l3d, int2 p) {\n"
     "  if (u.has_shape) {\n"
     "    int2 k = p - int2(u.shape_x, u.shape_y);\n"
     "    if (k.x >= 0 && k.y >= 0 && k.x < u.shape_w && k.y < u.shape_h && shape.read(uint2(k)).r == 2) {\n"
@@ -125,28 +128,29 @@ static const char *shader_source =
     "      return uint3(255);\n"
     "    }\n"
     "  }\n"
-    "  return px(s, u, clut, lut, p.x, p.y);\n"
+    "  return px(s, u, clut, lut, l3d, p.x, p.y);\n"
     "}\n"
     "static float3 pf(const device uchar *s, constant U &u, constant uint *clut, constant uchar *lut,\n"
-    "                 texture2d<uint> shape, texture2d<uint> kept, int2 p) {\n"
+    "                 texture2d<uint> shape, texture2d<uint> kept, texture2d<uint> l3d, int2 p) {\n"
     "  p = clamp(p, int2(u.cx0, u.cy0), int2(u.cx1, u.cy1));\n"
-    "  return float3(pw(s, u, clut, lut, shape, kept, p));\n"
+    "  return float3(pw(s, u, clut, lut, shape, kept, l3d, p));\n"
     "}\n"
     "fragment float4 fs(V in [[stage_in]], constant U &u [[buffer(0)]], const device uchar *s [[buffer(1)]],\n"
     "                   constant uint *clut [[buffer(2)]], constant uchar *lut [[buffer(3)]],\n"
     "                   texture2d<uint> shape [[texture(0)]], texture2d<uint> desk [[texture(1)]],\n"
-    "                   texture2d<uint> kept [[texture(2)]]) {\n"
+    "                   texture2d<uint> kept [[texture(2)]], texture2d<uint> l3d [[texture(3)]]) {\n"
     "  float2 t = u.origin + in.pos.xy * (u.size / u.dst);\n"
     "  float2 fl = floor(t);\n"
     "  int2 p = int2(fl);\n"
     "  float3 c;\n"
-    "  if (!u.sharp) c = float3(pw(s, u, clut, lut, shape, kept, p));\n"
+    "  if (!u.sharp) c = float3(pw(s, u, clut, lut, shape, kept, l3d, p));\n"
     "  else {\n"
     "    float2 scale = u.dst / u.size, f = t - fl - 0.5, r = 0.5 - 0.5 / scale;\n"
     "    float2 m = fl + (f - clamp(f, -r, r)) * scale;\n"
     "    float2 b = floor(m), w = m - b; int2 q = int2(b);\n"
-    "    c = mix(mix(pf(s, u, clut, lut, shape, kept, q), pf(s, u, clut, lut, shape, kept, q + int2(1, 0)), w.x),\n"
-    "            mix(pf(s, u, clut, lut, shape, kept, q + int2(0, 1)), pf(s, u, clut, lut, shape, kept, q + int2(1, 1)), w.x),\n"
+    "    c = mix(mix(pf(s, u, clut, lut, shape, kept, l3d, q), pf(s, u, clut, lut, shape, kept, l3d, q + int2(1, 0)), w.x),\n"
+    "            mix(pf(s, u, clut, lut, shape, kept, l3d, q + int2(0, 1)),\n"
+    "                pf(s, u, clut, lut, shape, kept, l3d, q + int2(1, 1)), w.x),\n"
     "            w.y);\n"
     "  }\n"
     "  float a = 1.0;\n"
@@ -156,14 +160,33 @@ static const char *shader_source =
     "  }\n"
     "  if (u.has_desk && p.x >= 0 && p.y >= 0 && p.x < u.width && p.y < u.height && desk.read(uint2(p)).r == 0) a = 0.0;\n"
     "  return float4(c / 255.0 * a, a);\n"
+    "}\n"
+    /* The 3D layer (3D frames shown on the GPU, present_metal_3d_show):
+     * each frame's pixel where its mask says, at its place on the screen,
+     * scaled as CopyBits scales (the frame's sorg + p * ssize / dsize,
+     * whole numbers), its colours as the screen's depth keeps them (16
+     * bits: five bits a channel, widened as px widens them), alpha 255. */
+    "struct L { int2 org; int2 sorg; int2 ssize; int2 dsize; int sixteen; };\n"
+    "fragment uint4 ls(V in [[stage_in]], constant L &l [[buffer(0)]], texture2d<float> frame [[texture(0)]],\n"
+    "                  texture2d<uint> mask [[texture(1)]]) {\n"
+    "  int2 p = int2(floor(in.pos.xy)) - l.org;\n"
+    "  if (any(p < 0) || any(p >= l.dsize) || mask.read(uint2(p)).r == 0) discard_fragment();\n"
+    "  int2 f = l.sorg + p * l.ssize / l.dsize;\n"
+    "  uint3 c = uint3(frame.read(uint2(f)).rgb * 255.0 + 0.5);\n"
+    "  if (l.sixteen) { uint3 v = c >> 3; c = (v << 3) | (v >> 2); }\n"
+    "  return uint4(c, 255);\n"
     "}\n";
+
+typedef struct {
+    int32_t org[2], sorg[2], ssize[2], dsize[2], sixteen;
+} layer_uniforms;
 
 typedef struct {
     float origin[2], size[2], dst[2];
     uint32_t base_off, row_bytes;
     int32_t width, height, depth, brightness, lut_on, sharp;
     int32_t has_shape, shape_x, shape_y, shape_w, shape_h, has_desk;
-    int32_t cx0, cy0, cx1, cy1, has_kept;
+    int32_t cx0, cy0, cx1, cy1, has_kept, has3d;
 } uniforms;
 
 enum { PATH_ZERO_COPY, PATH_SHARED, PATH_MANAGED };
@@ -200,6 +223,32 @@ enum { MAX_BANDS = 64, FULL_EVERY = 60, SCAN_AT_LEAST = 30 };
 @end
 
 struct present_surface; /* the PresentSurface, bridged */
+
+/* A 3D frame shown on the GPU (present_metal_3d_show), by its frame's slot
+ * in r3d_metal.m: its two textures, the one shown and the renderer's event
+ * value its copy signals, where it goes and its mask, and the value of
+ * read_event after the last drawing that read each texture. */
+@interface Frame3D : NSObject {
+@public
+    int slot;
+    bool on;
+    id<MTLTexture> tex[2];
+    int ring;
+    id<MTLEvent> ready;
+    uint64_t ready_value;
+    present_3d_place p;
+    int depth;
+    uint8_t *mask;
+    id<MTLTexture> mask_tex;
+    uint64_t read_value[2];
+}
+@end
+@implementation Frame3D
+- (void)dealloc
+{
+    bb_host_free(mask);
+}
+@end
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t vlock = PTHREAD_MUTEX_INITIALIZER; /* the refreshes asked for */
@@ -247,6 +296,22 @@ static int vsync_every = 1;
 static CVDisplayLinkRef link_ref;
 static _Atomic uint64_t link_vsyncs;
 
+/* 3D frames shown on the GPU: changed by the machine's thread and drawn
+ * into the layer by the presenter's, under f3d_lock; the layer (the
+ * screen's size, RGBA8 as uints, alpha 255 where a frame is), the screen
+ * rows that changed since it was drawn, and the event the presenter
+ * signals after each drawing of it (the renderer waits for it before it
+ * copies into a texture again). */
+static pthread_mutex_t f3d_lock = PTHREAD_MUTEX_INITIALIZER;
+static NSMutableDictionary<NSNumber *, Frame3D *> *f3d;
+static bool f3d_changed;
+static int f3d_y0, f3d_y1;
+static id<MTLRenderPipelineState> pipe_l3d;
+static id<MTLTexture> l3d_tex;
+static bool l3d_any, on3d, test_3d;
+static id<MTLEvent> read_event;
+static uint64_t read_count;
+
 /* ---- Setting up ---- */
 
 static void memory_changing(void *lo, size_t len) { present_memory_changing(lo, len); }
@@ -280,6 +345,22 @@ bool present_start(void)
         pipe_layer = [device newRenderPipelineStateWithDescriptor:d error:&err];
         if (!pipe_layer)
             return false;
+        /* The 3D layer's (BLUEBOX_PRESENT_GL_3D=0: 3D frames read back into
+         * the screen's memory, as before). */
+        const char *e3 = getenv("BLUEBOX_PRESENT_GL_3D");
+        if (!(e3 && e3[0] == '0')) {
+            d.fragmentFunction = [lib newFunctionWithName:@"ls"];
+            d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Uint;
+            pipe_l3d = [device newRenderPipelineStateWithDescriptor:d error:&err];
+            read_event = [device newEvent];
+            f3d = [NSMutableDictionary new];
+            on3d = pipe_l3d && read_event;
+        }
+        if (getenv("BLUEBOX_DEBUG_HOST"))
+            fprintf(stderr, "present: 3D frames %s\n",
+                    on3d ? "shown from their own textures while a surface shows the screen, no read back"
+                         : e3 && e3[0] == '0' ? "read back to the screen's memory (BLUEBOX_PRESENT_GL_3D=0)"
+                                              : "read back to the screen's memory (the 3D layer's pipeline wasn't made)");
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Uint
                                                                                       width:1
                                                                                      height:1
@@ -740,6 +821,204 @@ static void update_desk(const int32_t *bands, int n, bool all)
     desk_valid = true;
 }
 
+/* ---- 3D frames shown on the GPU ---- */
+
+void present_3d_test(bool on) { test_3d = on; }
+
+void *present_metal_3d_device(void)
+{
+    if (started != 1 || !on3d)
+        return NULL;
+    pthread_mutex_lock(&slock);
+    bool shown = test_3d || surfaces.count > 0;
+    pthread_mutex_unlock(&slock);
+    return shown ? (__bridge void *)device : NULL;
+}
+
+/* Under f3d_lock: the rows of f's place to be drawn again. */
+static void f3d_rows(const Frame3D *f)
+{
+    if (!f3d_changed || f->p.y < f3d_y0)
+        f3d_y0 = f->p.y;
+    if (!f3d_changed || f->p.y + f->p.h > f3d_y1)
+        f3d_y1 = f->p.y + f->p.h;
+    f3d_changed = true;
+}
+
+bool present_metal_3d_show(int slot, int ring, void *texture, void *event, uint64_t value, const present_3d_place *p,
+                           const uint8_t *mask, int depth)
+{
+    int w = p->w, h = p->h;
+    if (ring < 0 || ring > 1 || !texture || !event || w <= 0 || h <= 0 || p->sw <= 0 || p->sh <= 0 ||
+        !present_metal_3d_device())
+        return false;
+    bool ok = false;
+    pthread_mutex_lock(&f3d_lock);
+    @autoreleasepool {
+        Frame3D *f = f3d[@(slot)];
+        if (!f && f3d.count < 16) {
+            f = [Frame3D new];
+            f->slot = slot;
+            f3d[@(slot)] = f;
+        }
+        if (f) {
+            if (f->on)
+                f3d_rows(f);
+            f->tex[ring] = (__bridge id<MTLTexture>)texture;
+            f->ring = ring;
+            f->ready = (__bridge id<MTLEvent>)event;
+            f->ready_value = value;
+            f->depth = depth;
+            size_t n = (size_t)w * (size_t)h;
+            if (!f->mask || f->p.w != w || f->p.h != h || memcmp(f->mask, mask, n)) {
+                /* A texture of its own each time (one in flight is left as
+                 * it is). */
+                MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Uint
+                                                                                              width:(NSUInteger)w
+                                                                                             height:(NSUInteger)h
+                                                                                          mipmapped:NO];
+                id<MTLTexture> t = [device newTextureWithDescriptor:td];
+                uint8_t *m = f->p.w == w && f->p.h == h && f->mask ? f->mask : bb_host_realloc(f->mask, n);
+                if (m) {
+                    f->mask = m;
+                    memcpy(m, mask, n);
+                }
+                if (t && m)
+                    [t replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h)
+                         mipmapLevel:0
+                           withBytes:m
+                         bytesPerRow:(NSUInteger)w];
+                f->mask_tex = m ? t : nil;
+            }
+            f->p = *p;
+            f->on = f->mask && f->mask_tex;
+            f3d_rows(f);
+            ok = f->on;
+        }
+    }
+    pthread_mutex_unlock(&f3d_lock);
+    return ok;
+}
+
+void present_metal_3d_hide(int slot)
+{
+    if (!f3d)
+        return;
+    pthread_mutex_lock(&f3d_lock);
+    Frame3D *f = f3d[@(slot)];
+    if (f && f->on) {
+        f->on = false;
+        f3d_rows(f);
+    }
+    pthread_mutex_unlock(&f3d_lock);
+}
+
+void present_metal_3d_forget(int slot)
+{
+    if (!f3d)
+        return;
+    pthread_mutex_lock(&f3d_lock);
+    Frame3D *f = f3d[@(slot)];
+    if (f) {
+        if (f->on)
+            f3d_rows(f);
+        [f3d removeObjectForKey:@(slot)]; /* (a drawing in flight keeps what it reads) */
+    }
+    pthread_mutex_unlock(&f3d_lock);
+}
+
+void *present_metal_3d_wait(int slot, int ring, uint64_t *value)
+{
+    *value = 0;
+    if (!f3d || ring < 0 || ring > 1)
+        return NULL;
+    pthread_mutex_lock(&f3d_lock);
+    Frame3D *f = f3d[@(slot)];
+    if (f && f->tex[ring])
+        *value = f->read_value[ring];
+    pthread_mutex_unlock(&f3d_lock);
+    return *value ? (__bridge void *)read_event : NULL;
+}
+
+/* With the lock held: the 3D layer drawn again if a frame shown changed
+ * (or the screen's size did), in a command buffer of its own committed
+ * before the screen's drawing (one queue: drawn in turn), the screen rows
+ * it changed in [*y0, *y1) (empty: none).  Before the screen's rows are
+ * copied: a frame is put into the guest's memory before it is hidden, so
+ * a frame hidden here is in the rows copied after. */
+static void compose_3d(int *ry0, int *ry1)
+{
+    *ry0 = *ry1 = 0;
+    if (!on3d)
+        return;
+    present_state st;
+    present_screen_state(&st);
+    int W = st.width, H = st.height;
+    pthread_mutex_lock(&f3d_lock);
+    bool remake = W > 0 && H > 0 && (!l3d_tex || (int)l3d_tex.width != W || (int)l3d_tex.height != H);
+    if ((!remake && !f3d_changed) || W <= 0 || H <= 0) {
+        pthread_mutex_unlock(&f3d_lock);
+        return;
+    }
+    int y0 = f3d_y0, y1 = f3d_y1;
+    f3d_changed = false;
+    if (remake) {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Uint
+                                                                                      width:(NSUInteger)W
+                                                                                     height:(NSUInteger)H
+                                                                                  mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        td.storageMode = MTLStorageModePrivate;
+        l3d_tex = [device newTextureWithDescriptor:td];
+        y0 = 0, y1 = H;
+    }
+    if (!l3d_tex) {
+        l3d_any = false;
+        pthread_mutex_unlock(&f3d_lock);
+        return;
+    }
+    /* All of it drawn again (cleared, each frame over it): a pass over a
+     * texture of the screen's size is little. */
+    id<MTLCommandBuffer> cmd = [queue commandBuffer];
+    NSMutableArray<Frame3D *> *drawn = [NSMutableArray new];
+    for (Frame3D *f in f3d.allValues) {
+        if (!f->on || !f->tex[f->ring] || !f->mask_tex)
+            continue;
+        [drawn addObject:f];
+        [cmd encodeWaitForEvent:f->ready value:f->ready_value]; /* its copy made */
+    }
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = l3d_tex;
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
+    [enc setRenderPipelineState:pipe_l3d];
+    for (Frame3D *f in drawn) {
+        int x0 = f->p.x < 0 ? 0 : f->p.x, yy0 = f->p.y < 0 ? 0 : f->p.y;
+        int x1 = f->p.x + f->p.w > W ? W : f->p.x + f->p.w, yy1 = f->p.y + f->p.h > H ? H : f->p.y + f->p.h;
+        if (x1 <= x0 || yy1 <= yy0)
+            continue;
+        layer_uniforms u = { { f->p.x, f->p.y }, { f->p.sx, f->p.sy }, { f->p.sw, f->p.sh }, { f->p.w, f->p.h },
+                             f->depth == 16 };
+        [enc setScissorRect:(MTLScissorRect){ (NSUInteger)x0, (NSUInteger)yy0, (NSUInteger)(x1 - x0),
+                                              (NSUInteger)(yy1 - yy0) }];
+        [enc setFragmentBytes:&u length:sizeof u atIndex:0];
+        [enc setFragmentTexture:f->tex[f->ring] atIndex:0];
+        [enc setFragmentTexture:f->mask_tex atIndex:1];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
+    [enc endEncoding];
+    [cmd encodeSignalEvent:read_event value:++read_count];
+    for (Frame3D *f in drawn)
+        f->read_value[f->ring] = read_count;
+    [cmd commit];
+    l3d_any = drawn.count > 0;
+    pthread_mutex_unlock(&f3d_lock);
+    *ry0 = y0 < 0 ? 0 : y0;
+    *ry1 = y1 > H ? H : y1;
+}
+
 /* ---- Drawing ---- */
 
 /* With the lock held: s's kept pixels that changed put on the GPU, by a
@@ -820,12 +1099,16 @@ static void encode(id<MTLCommandBuffer> cmd, PresentSurface *s, id<MTLTexture> t
     u.has_kept = u.has_shape && s->kept_tex && s->kw == s->sw && s->kh == s->sh;
     u.cx0 = (int)floor(s->x), u.cy0 = (int)floor(s->y);
     u.cx1 = (int)ceil(s->x + s->w) - 1, u.cy1 = (int)ceil(s->y + s->h) - 1;
+    /* The 3D layer, but not while a held move shows a window's own pixels
+     * at another place (a move puts the frames into memory first). */
+    u.has3d = l3d_any && l3d_tex && (int)l3d_tex.width == st->width && (int)l3d_tex.height == st->height;
     id<MTLBuffer> src = rows_buf;
     /* The window a held move moved: its own pixels, wherever the host
      * has it. */
     int ox, oy;
     if (holding && hold_win && present_hold_source(s->x, s->y, s->w, s->h, &ox, &oy)) {
         src = hold_win;
+        u.has3d = 0;
         u.origin[0] -= (float)ox, u.origin[1] -= (float)oy;
         u.shape_x -= ox, u.shape_y -= oy;
         u.cx0 -= ox, u.cy0 -= oy, u.cx1 -= ox, u.cy1 -= oy;
@@ -846,6 +1129,7 @@ static void encode(id<MTLCommandBuffer> cmd, PresentSurface *s, id<MTLTexture> t
     [enc setFragmentTexture:u.has_shape ? s->shape_tex : dummy atIndex:0];
     [enc setFragmentTexture:u.has_desk ? desk_tex : dummy atIndex:1];
     [enc setFragmentTexture:u.has_kept ? s->kept_tex : dummy4 atIndex:2];
+    [enc setFragmentTexture:u.has3d ? l3d_tex : dummy4 atIndex:3];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
 }
@@ -888,7 +1172,18 @@ static void refresh(PresentSurface *only)
     id<MTLCommandBuffer> copy = nil;
     if (!only) {
         present_stats_look();
+        int y0, y1;
+        compose_3d(&y0, &y1);
         n = update_copy(bands, false, &all, &scanned, &copy);
+        if (y1 > y0 && !all) { /* the 3D layer's rows too (the bands needn't be in order) */
+            if (n < MAX_BANDS) {
+                bands[n * 2] = y0, bands[n * 2 + 1] = y1;
+                n++;
+            } else {
+                bands[n * 2 - 2] = y0 < bands[n * 2 - 2] ? y0 : bands[n * 2 - 2];
+                bands[n * 2 - 1] = y1 > bands[n * 2 - 1] ? y1 : bands[n * 2 - 1];
+            }
+        }
     }
     if (copy) {
         /* Zero-copy: the GPU's copy of the rows goes first, on its own, and
@@ -1087,6 +1382,8 @@ static bool offscreen(PresentSurface *s, int out_w, int out_h, uint8_t *rgba, vo
     int32_t bands[MAX_BANDS * 2];
     bool all, scanned;
     id<MTLCommandBuffer> copy = nil;
+    int y0, y1;
+    compose_3d(&y0, &y1);
     update_copy(bands, true, &all, &scanned, &copy);
     if (copy) {
         [copy commit];

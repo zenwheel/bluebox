@@ -20,6 +20,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "present.h"
+
 typedef unsigned int GLenum;
 typedef unsigned char GLboolean;
 typedef unsigned int GLbitfield;
@@ -68,6 +70,9 @@ r3d_frame *bbgl_frame(bbgl_ctx *c);
 /* Everything drawn so far sent to the GPU, and read back late into the
  * frame's buffers (r3d_flush_late): false if it can't be. */
 bool bbgl_flush_late(bbgl_ctx *c);
+/* The frame so far shown on the GPU without reading it back (r3d_end_shown;
+ * the frame going on). */
+int bbgl_end_shown(bbgl_ctx *c, const present_3d_place *p, const uint8_t *mask, int depth, int *ring);
 /* The GPU's textures let go of (before a snapshot: made again from the
  * texture objects when next drawn with). */
 void bbgl_release_textures(bbgl_ctx *c);

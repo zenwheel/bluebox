@@ -531,6 +531,101 @@ extension BlueBox {
             Q.call("QADrawContextDelete", [dc])
         }
 
+        #if canImport(QuartzCore) || os(Linux)
+        /// Where the presenter can show a frame from the renderer's own
+        /// buffer (the GPU's presenter), a frame for the screen is
+        /// not read back: the screen's memory is left as it was until
+        /// something wants it, and what the presenter draws meanwhile is
+        /// what the CPU's path shows once the frame is there, pixel for
+        /// pixel, at 32 and 16 bits, through the clip region.
+        @Test func screenFrameShownOnTheGPUAsInMemory() {
+            launchTestApp()
+            _ = cfm_ppc_cpu()
+            let gdh = rd32(UInt32(LM_MainDevice))
+            for depth in [32, 16] {
+                #expect(qd_screen_set_depth(Int32(depth)))
+                let dev = Q.words([1, gdh]) // kQADeviceGDevice
+                let engine = Q.call("QADeviceGetFirstEngine", [dev])
+                let rect = Q.words([100, 140, 60, 80])
+                let clip = tb_NewRgn()
+                tb_SetRectRgn(clip, 100, 60, 120, 80)
+                let out = Q.words([0])
+                #expect(Q.call("QADrawContextNew", [dev, rect, Q.words([0, clip]), engine, 0, out]) == 0)
+                let dc = rd32(out)
+                let r = shownOnTheGPU(90, 55, 60, 30) {
+                    _ = ppc_call(method(dc, 13), [dc, 0, 0], 3) // renderStart
+                    // A triangle of colours that differ in every channel's low bits.
+                    let tri = Q.floats([-10, -10, 0.5, 1, 0.9, 0.1, 0.33, 1, 90, -10, 0.5, 1, 0.2, 0.7, 0.05, 1,
+                                        -10, 90, 0.5, 1, 0.4, 0.45, 0.95, 1])
+                    _ = ppc_call(method(dc, 8), [dc, tri, tri + 32, tri + 64, 0], 5)
+                    _ = ppc_call(method(dc, 14), [dc, 0], 2) // renderEnd
+                }
+                if let r {
+                    #expect(r.untouched, "read back at \(depth) bits")
+                    #expect(r.gpu == r.cpu, "the GPU's frame against the memory's at \(depth) bits")
+                    #expect(r.after == r.cpu)
+                    #expect(r.cpu != r.before, "the frame changed nothing")
+                }
+                Q.call("QADrawContextDelete", [dc])
+                tb_DisposeHandle(clip)
+            }
+        }
+        #endif
+
+        #if os(Linux)
+        /// BLUEBOX_PRESENT_BENCH=1: a 480 by 360 frame of the screen's,
+        /// each way, timed per frame (printed; nothing checked): shown on
+        /// the GPU or read back, the machine's thread's time for it (to
+        /// its renderEnd) and the presenter's to draw the window's part
+        /// of the screen after it.
+        @Test func screenFrameTimings() {
+            guard ProcessInfo.processInfo.environment["BLUEBOX_PRESENT_BENCH"] == "1" else { return }
+            launchTestApp()
+            _ = cfm_ppc_cpu()
+            guard present_force_path("gl") else { return }
+            let gdh = rd32(UInt32(LM_MainDevice))
+            print("depth  frames        machine ms  present ms")
+            for depth in [32, 16] {
+                #expect(qd_screen_set_depth(Int32(depth)))
+                let dev = Q.words([1, gdh])
+                let engine = Q.call("QADeviceGetFirstEngine", [dev])
+                let rect = Q.words([40, 520, 60, 420])
+                let out = Q.words([0])
+                #expect(Q.call("QADrawContextNew", [dev, rect, 0, engine, 0, out]) == 0)
+                let dc = rd32(out)
+                var px = [UInt8](repeating: 0, count: 480 * 360 * 4)
+                for shown in [false, true] {
+                    present_3d_test(shown)
+                    var machine = [Double](), present = [Double]()
+                    for i in 0..<130 {
+                        let a = Float(i) * 0.05
+                        let tri = Q.floats([240, 180, 0.5, 1, 0.9, 0.1, 0.33, 1,
+                                            240 + 170 * cos(a), 180 + 170 * sin(a), 0.5, 1, 0.2, 0.7, 0.05, 1,
+                                            240 + 170 * cos(a + 2), 180 + 170 * sin(a + 2), 0.5, 1, 0.4, 0.45, 0.95, 1])
+                        let t0 = DispatchTime.now().uptimeNanoseconds
+                        _ = ppc_call(method(dc, 13), [dc, 0, 0], 3)
+                        _ = ppc_call(method(dc, 8), [dc, tri, tri + 32, tri + 64, 0], 5)
+                        _ = ppc_call(method(dc, 14), [dc, 0], 2)
+                        let t1 = DispatchTime.now().uptimeNanoseconds
+                        _ = present_offscreen(40, 60, 480, 360, 480, 360, nil, false, &px)
+                        let t2 = DispatchTime.now().uptimeNanoseconds
+                        tb_DisposePtr(tri)
+                        if i >= 10 {
+                            machine.append(Double(t1 - t0) / 1e6)
+                            present.append(Double(t2 - t1) / 1e6)
+                        }
+                    }
+                    late_frames_finish()
+                    present_3d_test(false)
+                    func median(_ a: [Double]) -> Double { a.sorted()[a.count / 2] }
+                    let way = (shown ? "shown on GPU" : "read back").padding(toLength: 12, withPad: " ", startingAt: 0)
+                    print(String(format: "%5d  ", depth) + way + String(format: "  %10.3f  %10.3f", median(machine), median(present)))
+                }
+                Q.call("QADrawContextDelete", [dc])
+            }
+        }
+        #endif
+
         /// A context on the screen's GDevice shows its frame there at the
         /// screen's depth, 32 and 16 bits, inside the clip region only, a
         /// frame late (lateframe.c).

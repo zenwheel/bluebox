@@ -280,6 +280,7 @@ uint32_t ev_press_serial(void);      /* keys and mouse buttons pressed or let go
 bool late_frames_on(void);
 void late_frame_next(void); /* the one waiting shown, as the next is queued */
 void late_frame_queued(void);
+void late_frame_shown(void); /* one shown on the GPU, not read back (r3d_end_shown) */
 void late_frames_finish(void);
 void late_frames_poll(int rank);
 void late_frames_reading(gaddr base);
@@ -874,6 +875,9 @@ void sound_host_midi(int id, const machine_midi_event *events, int n);
 /* MACHINE_APPEARANCE_*: how the standard definition procedures draw. */
 extern int g_appearance;
 #include "qd_internal.h"
+/* d is the screen's page as shown, at 16 or 32 bits: a 3D frame for it may
+ * be shown on the GPU (lateframe.c). */
+bool late_screen_dest(const pixdst *d);
 /* The screen walk's targets in a window: a dialog's items besides push
  * buttons (dialogs.c), any control of another window (controls.c). */
 int dialog_target(gaddr d, int n, char *title, size_t size, qrect *on_screen);

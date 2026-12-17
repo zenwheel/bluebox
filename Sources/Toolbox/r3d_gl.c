@@ -42,6 +42,7 @@
 #include <string.h>
 
 #include "bbmem.h"
+#include "present.h"
 #include "r3d.h"
 
 /* Everything this file keeps is the host's (EGL, OpenGL's objects, the
@@ -335,6 +336,14 @@ typedef struct {
     GLuint dstcopy;
     struct copy_point *copies;
     int ncopies, capcopies;
+    /* Shown on the GPU (r3dh_end_shown): two copies of the colour taken in
+     * turn, each with an EGLImage the presenter's context draws from and
+     * a fence after its copy; last, the one taken last (-1: none yet). */
+    GLuint shown_tex[2], shown_fbo[2];
+    EGLImageKHR image[2];
+    EGLSyncKHR ready[2];
+    int last;
+    int slot;
 } frame_t;
 
 typedef struct {
@@ -463,9 +472,20 @@ static void vertex_layout(GLuint vao, GLuint vbo, const int *sizes, int n, GLsiz
     }
 }
 
-static bool init(void)
+/* Frames shown on the GPU: EGL's images and fences (looked up at init;
+ * NULL where the display hasn't them). */
+static PFNEGLCREATEIMAGEKHRPROC create_image;
+static PFNEGLDESTROYIMAGEKHRPROC destroy_image;
+static PFNEGLCREATESYNCKHRPROC create_sync;
+static PFNEGLDESTROYSYNCKHRPROC destroy_sync;
+static bool can_show;
+/* The display moved to (the presenter's, r3d_follow_host): told once. */
+static EGLDisplay followed = EGL_NO_DISPLAY;
+static bool follow_told;
+
+static bool init(EGLDisplay d)
 {
-    display = open_display();
+    display = d;
     if (display == EGL_NO_DISPLAY || !eglBindAPI(EGL_OPENGL_API))
         return false;
     static const EGLint attrs[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
@@ -551,7 +571,111 @@ static bool init(void)
     glEnable(GL_PROGRAM_POINT_SIZE);
     const char *nf = getenv("BLUEBOX_GL_NOFETCH");
     gl_nofetch = nf && nf[0] == '1';
+    /* A frame's colour as an EGLImage, for another context on this display
+     * (the GTK host's, present_gl.c) to draw from, and fences between. */
+    create_image = (PFNEGLCREATEIMAGEKHRPROC)eglGetProcAddress("eglCreateImageKHR");
+    destroy_image = (PFNEGLDESTROYIMAGEKHRPROC)eglGetProcAddress("eglDestroyImageKHR");
+    create_sync = (PFNEGLCREATESYNCKHRPROC)eglGetProcAddress("eglCreateSyncKHR");
+    destroy_sync = (PFNEGLDESTROYSYNCKHRPROC)eglGetProcAddress("eglDestroySyncKHR");
+    can_show = create_image && destroy_image && create_sync && destroy_sync && strstr(ext, "EGL_KHR_image_base") &&
+               strstr(ext, "EGL_KHR_gl_texture_2D_image") && strstr(ext, "EGL_KHR_fence_sync");
     return true;
+}
+
+/* Under the lock: the context and everything in it let go of (the names
+ * made again by init). */
+static void teardown(void)
+{
+    if (context != EGL_NO_CONTEXT) {
+        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroyContext(display, context);
+    }
+    context = EGL_NO_CONTEXT;
+    rave_prog = gl_prog = gl_copy_prog = 0;
+    rave_vao = gl_vao = rave_vbo = gl_vbo = ubo = 0;
+    white = white3d = 0;
+    memset(gl_samplers, 0, sizeof gl_samplers);
+    memset(rave_samplers, 0, sizeof rave_samplers);
+    can_show = false;
+}
+
+/* Under the lock: our context moved to the EGL display want, so that the
+ * presenter's context there can draw our frames (EGLImages are a
+ * display's own), if nothing is made yet on the old one (no frames, no
+ * textures).  Once something is made, the display stays (the frames then
+ * read back). */
+static void move_to(EGLDisplay want)
+{
+    if (!want || want == display || available <= 0)
+        return;
+    bool live = false;
+    for (int i = 0; i < MAX_FRAMES && !live; i++)
+        live = frames[i] != NULL;
+    for (int i = 0; i < MAX_TEXTURES && !live; i++)
+        live = textures[i].name != 0;
+    if (live) {
+        if (!follow_told && getenv("BLUEBOX_DEBUG_HOST"))
+            fprintf(stderr, "r3d_gl: 3D frames read back: frames or textures were made before the screen went to the "
+                            "GPU, in a context of another display\n");
+        follow_told = true;
+        return;
+    }
+    EGLDisplay was = display;
+    int depth = held;
+    held = 1; /* (init makes the context current; enter() keeps it so) */
+    teardown();
+    bool ok = init(want);
+    if (!ok) {
+        teardown();
+        ok = init(was);
+    }
+    followed = ok && display == want ? want : EGL_NO_DISPLAY;
+    if (getenv("BLUEBOX_DEBUG_HOST"))
+        fprintf(stderr, "r3d_gl: 3D drawn on the presenter's EGL display%s\n",
+                followed ? ", its frames shown without reading them back" : ": it couldn't be (read back instead)");
+    if (!ok)
+        available = 0;
+    held = depth;
+    if (held == 0 && context != EGL_NO_CONTEXT)
+        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    else if (context != EGL_NO_CONTEXT)
+        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
+}
+
+/* Before a frame or texture is made: onto the presenter's display, if it
+ * shows frames from there now. */
+static void follow_host(void) { move_to(present_gl_3d_display()); }
+
+void r3dh_use_display(void *egl)
+{
+    /* (On GTK's thread: what GDK has current there is left as it was.) */
+    EGLDisplay cur_d = eglGetCurrentDisplay();
+    EGLContext cur_c = eglGetCurrentContext();
+    EGLSurface cur_draw = eglGetCurrentSurface(EGL_DRAW), cur_read = eglGetCurrentSurface(EGL_READ);
+    EGLenum api = eglQueryAPI();
+    pthread_mutex_lock(&lock);
+    if (available < 0) {
+        held++;
+        available = init(egl);
+        if (!available) {
+            teardown();
+            available = init(open_display());
+        } else {
+            followed = display;
+            if (getenv("BLUEBOX_DEBUG_HOST"))
+                fprintf(stderr, "r3d_gl: 3D drawn on the host's EGL display, its frames shown without reading them back "
+                                "when the screen is on the GPU\n");
+        }
+        held--;
+        if (context != EGL_NO_CONTEXT)
+            eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    } else {
+        move_to(egl);
+    }
+    pthread_mutex_unlock(&lock);
+    eglBindAPI(api);
+    if (cur_c != EGL_NO_CONTEXT)
+        eglMakeCurrent(cur_d, cur_draw, cur_read, cur_c);
 }
 
 bool r3dh_available(void)
@@ -559,7 +683,7 @@ bool r3dh_available(void)
     pthread_mutex_lock(&lock);
     if (available < 0) {
         held++;
-        available = init();
+        available = init(open_display());
         held--;
         if (context != EGL_NO_CONTEXT)
             eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
@@ -580,6 +704,16 @@ static void frame_free(frame_t *f)
     glDeleteTextures(1, &f->depth);
     if (f->dstcopy)
         glDeleteTextures(1, &f->dstcopy);
+    if (f->image[0] || f->image[1])
+        present_gl_3d_forget(f->slot); /* the presenter's done with them first */
+    for (int k = 0; k < 2; k++) {
+        if (f->image[k])
+            destroy_image(display, f->image[k]);
+        if (f->ready[k])
+            destroy_sync(display, f->ready[k]);
+    }
+    glDeleteFramebuffers(2, f->shown_fbo);
+    glDeleteTextures(2, f->shown_tex);
     bb_host_free(f->readback);
     bb_host_free(f->depthback);
     bb_host_free(f->verts);
@@ -599,10 +733,13 @@ static bool make_frame(int slot, int width, int height, bool gl, bool stencil)
     enter();
     frame_free(frames[slot]);
     frames[slot] = NULL;
+    follow_host();
     frame_t *f = bb_host_realloc(NULL, sizeof *f);
     bool ok = f != NULL;
     if (ok) {
         memset(f, 0, sizeof *f);
+        f->slot = slot;
+        f->last = -1;
         f->width = width;
         f->height = height;
         f->gl = gl;
@@ -1406,6 +1543,105 @@ void r3dh_flush_late(int slot)
     leave();
 }
 
+/* ---- Frames shown on the GPU ----
+ *
+ * A frame for the screen, where the GTK host's presenter draws in a context
+ * of the same EGL display (present_gl_3d_display; follow_host moves ours
+ * there), is not read back: its colour is copied on the GPU into one of
+ * two buffers of its own, taken in turn, each an EGLImage the presenter's
+ * context draws from (present_gl_3d_show), with a fence after the copy for
+ * it to wait on.  Before a buffer is copied into again, the presenter's
+ * reads of it are waited for (present_gl_3d_wait).  It is read back only
+ * when the guest's memory wants it (r3dh_shown_read). */
+
+bool r3dh_can_show(void)
+{
+    pthread_mutex_lock(&lock);
+    bool ok = available > 0 && can_show && display != EGL_NO_DISPLAY && present_gl_3d_display() == display;
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+
+/* Under enter(): o's buffer k made, with its image (false if it can't be). */
+static bool shown_buffer(frame_t *o, int k)
+{
+    if (o->image[k])
+        return true;
+    if (!o->shown_tex[k]) {
+        glGenTextures(1, &o->shown_tex[k]);
+        glBindTexture(GL_TEXTURE_2D, o->shown_tex[k]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, o->width, o->height, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glGenFramebuffers(1, &o->shown_fbo[k]);
+        glBindFramebuffer(GL_FRAMEBUFFER, o->shown_fbo[k]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, o->shown_tex[k], 0);
+        GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (st != GL_FRAMEBUFFER_COMPLETE)
+            return false;
+    }
+    /* (Mesa wants the texture's storage there before an image is made of it.) */
+    glFlush();
+    static const EGLint attrs[] = { EGL_GL_TEXTURE_LEVEL_KHR, 0, EGL_NONE };
+    o->image[k] = create_image(display, context, EGL_GL_TEXTURE_2D_KHR, (EGLClientBuffer)(uintptr_t)o->shown_tex[k],
+                               attrs);
+    if (o->image[k] == EGL_NO_IMAGE_KHR) {
+        o->image[k] = NULL;
+        if (getenv("BLUEBOX_DEBUG_HOST"))
+            fprintf(stderr, "r3d_gl: a frame's colour as an EGLImage: EGL error 0x%x (read back instead)\n",
+                    eglGetError());
+        return false;
+    }
+    return true;
+}
+
+int r3dh_end_shown(int slot, bool keep, const present_3d_place *p, const uint8_t *mask, int depth, int *ring)
+{
+    enter();
+    frame_t *o = frame(slot);
+    bool ok = o && available > 0 && can_show && present_gl_3d_display() == display;
+    int k = o && o->last == 0 ? 1 : 0, r = -1;
+    if (ok)
+        ok = shown_buffer(o, k);
+    if (ok) {
+        present_gl_3d_wait(slot, k); /* the presenter's reads of what k had, done */
+        run(o, keep, NULL, NULL, false);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, o->fbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, o->shown_fbo[k]);
+        glDisable(GL_SCISSOR_TEST);
+        glBlitFramebuffer(0, 0, o->width, o->height, 0, 0, o->width, o->height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (o->ready[k])
+            destroy_sync(display, o->ready[k]);
+        o->ready[k] = create_sync(display, EGL_SYNC_FENCE_KHR, NULL);
+        if (o->ready[k] == EGL_NO_SYNC_KHR)
+            o->ready[k] = NULL;
+        glFlush(); /* (another context waits for the fence only once it is flushed) */
+        o->last = k;
+        *ring = k;
+        r = present_gl_3d_show(slot, k, o->image[k], o->ready[k], p, mask, depth) ? 1 : 0;
+    }
+    leave();
+    return r;
+}
+
+void r3dh_shown_hide(int slot) { present_gl_3d_hide(slot); }
+
+void r3dh_shown_read(int slot, int ring, uint32_t *pixels)
+{
+    enter();
+    frame_t *o = frame(slot);
+    if (o && ring >= 0 && ring < 2 && o->shown_fbo[ring]) {
+        glBindFramebuffer(GL_FRAMEBUFFER, o->shown_fbo[ring]);
+        glReadPixels(0, 0, o->width, o->height, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, pixels);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+    leave();
+}
+
 void r3dh_read_stencil(int slot, uint8_t *stencil)
 {
     enter();
@@ -1516,6 +1752,7 @@ bool r3dh_texture_make(int slot, int width, int height, const uint32_t *pixels, 
         return false;
     enter();
     texture_free(slot);
+    follow_host();
     texture_t *t = &textures[slot];
     glGenTextures(1, &t->name);
     t->target = GL_TEXTURE_2D;
@@ -1552,6 +1789,7 @@ bool r3dh_texture_make_gl(int slot, int dims, int width, int height, int depth, 
         levels = 1;
     enter();
     texture_free(slot);
+    follow_host();
     texture_t *t = &textures[slot];
     glGenTextures(1, &t->name);
     t->target = dims == 3 ? GL_TEXTURE_3D : GL_TEXTURE_2D;

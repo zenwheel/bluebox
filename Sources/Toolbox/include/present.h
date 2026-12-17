@@ -166,6 +166,79 @@ bool present_gl_other_shader(void);
  * the host's if given).  The number that failed; -1 with no context. */
 int present_gl_probe(void);
 
+/* ---- 3D frames shown on the GPU (both hosts) ----
+ *
+ * A frame for the screen (QuickDraw 3D's, RAVE's, an AGL swap) is drawn
+ * by the presenter from the renderer's own copy of it into a layer over
+ * the screen's pixels, without being read back; the guest's memory gets
+ * it only when something wants it there.  The screen shader takes the
+ * layer's pixel where it has one, before the gamma and dimming, so every
+ * scale of the screen (1.5x, 2x, a stretched full screen) shows it as it
+ * shows the memory's.
+ *
+ * Where a frame goes: the screen's rectangle x, y, w, h (its top left and
+ * size), drawn from the frame's rectangle sx, sy, sw, sh (rows counted
+ * from the top) as CopyBits scales one into the other: the screen's pixel
+ * (x + i, y + j) is the frame's (sx + i * sw / w, sy + j * sh / h), each a
+ * whole-number division.  Unscaled, sw = w and sh = h (an AGL full screen
+ * that keeps the screen's size scales its frame to fill it). */
+typedef struct {
+    int x, y, w, h;
+    int sx, sy, sw, sh;
+} present_3d_place;
+/* Tests: frames shown so with no host surface too (else only while a
+ * host shows the screen: the tests' offscreen drawings would leave other
+ * tests' frames unread). */
+void present_3d_test(bool on);
+
+/* OpenGL (Linux: r3d_gl.c's frames): the frame's copy is an EGLImage, and
+ * the renderer draws in a context of its own on the presenter's EGL
+ * display (images are a display's own).
+ *
+ * The display (an EGLDisplay) for that, NULL when frames can't be shown
+ * so (no GPU presenter, its context not EGL, a driver without EGLImages or
+ * fences, BLUEBOX_PRESENT_GL_3D=0). */
+void *present_gl_3d_display(void);
+/* The machine's thread.  Frame slot's picture is now buffer ring of it
+ * (image, RGBA8, the top row first; ready a fence after its drawing, or
+ * NULL): shown at place p where mask (p->w * p->h bytes, the screen's
+ * rectangle) is not 0, its colours as the screen's depth (16 or 32) keeps
+ * them.  False if it can't be (too many at once). */
+bool present_gl_3d_show(int slot, int ring, void *image, void *ready, const present_3d_place *p, const uint8_t *mask,
+                        int depth);
+/* Slot's frame no longer shown (it is in the guest's memory now). */
+void present_gl_3d_hide(int slot);
+/* Slot's buffers about to be let go of: no longer drawn from (any drawing
+ * from them finished first). */
+void present_gl_3d_forget(int slot);
+/* Before slot's buffer ring is drawn into again: the presenter's drawing
+ * from it done. */
+void present_gl_3d_wait(int slot, int ring);
+
+/* Metal (macOS: r3d_metal.m's frames): the frame's copy is a texture of
+ * the presenter's own device, with an MTLEvent each way between the two
+ * command queues, waited for on the GPU.
+ *
+ * The device (an id<MTLDevice>, unretained) frames can be shown from,
+ * NULL when they can't be (no GPU presenter, BLUEBOX_METAL=0,
+ * BLUEBOX_PRESENT_GL_3D=0, no surface showing the screen). */
+void *present_metal_3d_device(void);
+/* As present_gl_3d_show: texture (an id<MTLTexture>, BGRA8Unorm, the top
+ * row first) ready once event (an id<MTLEvent>) reaches value. */
+bool present_metal_3d_show(int slot, int ring, void *texture, void *event, uint64_t value, const present_3d_place *p,
+                           const uint8_t *mask, int depth);
+void present_metal_3d_hide(int slot);
+void present_metal_3d_forget(int slot);
+/* Before slot's buffer ring is drawn into again: the event (an id<MTLEvent>,
+ * unretained, NULL if there is nothing to wait for) and the value the
+ * renderer's command buffer waits for, after which the presenter's
+ * drawings from it are done. */
+void *present_metal_3d_wait(int slot, int ring, uint64_t *value);
+/* Statistics: a 3D frame put on the screen (shown on the GPU, else read
+ * back), or one written to the guest's memory late, and the machine's
+ * thread's time it took. */
+void present_stats_3d(int shown, int read, uint64_t ns);
+
 /* ---- Frame pacing on the display's refreshes ---- */
 
 /* Refreshes are coming and a surface is shown. */

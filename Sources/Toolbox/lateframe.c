@@ -32,10 +32,19 @@
  * GPU's timing: a headless run does the same at the same instruction
  * counts whatever the GPU, and its screenshots hold the last frame.
  * BLUEBOX_LATE_FRAMES=0 waits for each frame as before.
+ *
+ * Where the screen's presenter can show a frame from the renderer's own
+ * buffer (the GPU's, Metal's or GTK's OpenGL: r3d_end_shown), a frame for
+ * the screen is shown so at once and not read back at all while the next
+ * frame replaces it: it goes into the guest's memory for the same reasons
+ * as above (all but the next frame and the idle program), or once
+ * SHOWN_TICKS have passed since a frame was last shown so, so that the
+ * memory has the last frame of a program that stopped drawing.
  */
 #include <stdlib.h>
 
 #include "hostgl.h"
+#include "present.h"
 #include "r3d.h"
 #include "qd_internal.h"
 #include "tb_internal.h"
@@ -44,10 +53,13 @@ enum {
     IDLE_POLLS = 2,  /* event polls since the frame that make the program idle */
     IDLE_TICKS = 1,  /* ... once this long has passed */
     STALE_TICKS = 4, /* any poll this long after the frame shows it */
+    SHOWN_TICKS = 30, /* any poll this long after the last frame shown on the GPU puts it in memory */
 };
 
 BB_HOST static int enabled = -1;
 BB_HOST static bool waiting;     /* a frame waits */
+BB_HOST static bool queued;      /* ... one read back (else only those shown on the GPU) */
+BB_HOST static uint64_t shown_since; /* the machine's time the last one shown on the GPU was */
 BB_HOST static uint64_t since;   /* the machine's time it was queued at */
 BB_HOST static int polls;        /* event polls since */
 BB_HOST static bool finishing;   /* putting them up now: CopyBits from them reads no further */
@@ -66,13 +78,29 @@ bool late_frames_on(void)
  * after the new one's GPU work was sent), so at most one ever waits. */
 void late_frame_queued(void)
 {
-    waiting = true;
+    waiting = queued = true;
     display_late_watch(); /* the program's own stores into the screen, after it */
     since = machine_time_ns();
     polls = 0;
     if (++queued_n % 1000 == 0 || queued_n == 1 || queued_n == 100)
         LOGF(LOG_IDLE, "late frames: %llu shown a frame late; %llu put up early, %llu of them at idle polls\n",
              (unsigned long long)queued_n, (unsigned long long)finished_n, (unsigned long long)idle_n);
+}
+
+void late_frame_shown(void)
+{
+    waiting = true;
+    display_late_watch(); /* the program's own stores into the screen, after it */
+    shown_since = machine_time_ns();
+}
+
+bool late_screen_dest(const pixdst *d)
+{
+    if (d->depth != 16 && d->depth != 32)
+        return false;
+    present_state st;
+    present_screen_state(&st);
+    return d->base == st.base && d->row_bytes == st.row_bytes && d->depth == st.depth;
 }
 
 static void finish(void)
@@ -83,7 +111,7 @@ static void finish(void)
     agl_late_finish();
     q3_late_finish(NULL);
     finishing = false;
-    waiting = false;
+    waiting = queued = false;
     display_late_unwatch();
 }
 
@@ -102,6 +130,11 @@ void late_frames_poll(int rank)
         return;
     if (rank >= PACE_EVENT)
         polls++;
+    if (!queued) { /* only frames shown on the GPU: in memory once drawing stopped, or the presenter did */
+        if ((machine_time_ns() - shown_since) * 60 / 1000000000u >= SHOWN_TICKS || !r3d_can_show())
+            late_frames_finish();
+        return;
+    }
     uint64_t ticks = (machine_time_ns() - since) * 60 / 1000000000u;
     if ((rank >= PACE_EVENT && polls >= IDLE_POLLS && ticks >= IDLE_TICKS) || ticks >= STALE_TICKS) {
         idle_n++;
@@ -119,7 +152,7 @@ void late_frames_reset(void)
 {
     q3_late_reset();
     agl_late_reset();
-    waiting = finishing = false;
+    waiting = queued = finishing = false;
 }
 
 void late_frames_port(gaddr port)

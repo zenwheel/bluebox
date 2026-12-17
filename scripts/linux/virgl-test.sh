@@ -1,5 +1,6 @@
 #!/bin/sh
-# The GPU presenter's tests (PresentTests, SmoothDragTests) drawn through
+# The GPU presenter's tests (PresentTests, SmoothDragTests, and the 3D
+# frames shown on the GPU in RAVETests and OpenGLTests) drawn through
 # virgl, as on a virtual machine with a virtio-gpu (UTM, QEMU, GNOME
 # Boxes): Mesa's virgl driver (GALLIUM_DRIVER=virpipe) sends the drawing to
 # virglrenderer's vtest server, which draws it with OpenGL ES on the
@@ -37,7 +38,7 @@ for run in 0-float 1-float 1-int; do
 	log=$tmp/test-$run.log
 	if ! LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=virpipe BLUEBOX_PRESENT_GL_ES=$es \
 		BLUEBOX_PRESENT_GL_SHADER=${run#*-} BLUEBOX_DEBUG_HOST=1 swift test --scratch-path /build -j "$jobs" \
-		--filter 'PresentTests|SmoothDragTests' "$@" >"$log" 2>&1; then
+		--filter 'PresentTests|SmoothDragTests|ShownOnTheGPU' "$@" >"$log" 2>&1; then
 		status=1
 	fi
 	# Drawn by virgl, or the tests proved nothing.

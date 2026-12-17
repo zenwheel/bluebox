@@ -334,14 +334,34 @@ going to the processor. `BLUEBOX_PRESENT_GL_SHADER=int` starts with the
 integer form. To see where a GPU goes wrong, `BLUEBOX_PRESENT_GL_PROBE=1`
 runs a ladder of small drawings in GTK's GL context when the first window
 opens (a clear, a constant colour, textures sampled, integer operations,
-uniforms, then the screen shader in both forms at every depth), each read
-back and checked, one line each, ending with the first step that failed:
+uniforms, then the screen shader in both forms at every depth, then the
+3D path below), each read back and checked, one line each, ending with the
+first step that failed:
 
     BLUEBOX_PRESENT_GL_PROBE=1 BLUEBOX_DEBUG_HOST=1 bluebox run Maelstrom 2>&1 | grep -E '^probe|gtkhost|present:'
 
+On the GPU's way, a 3D program's frames (OpenGL, QuickDraw 3D, RAVE) in a
+window on the screen go to GTK without being read back from the GPU: the
+GPU copies each frame into a buffer that GTK's context draws over the
+screen where the frame shows, cut by windows in front of it and anything
+the program draws over it. This holds at every scale of the window (1.5x,
+2x) and for an OpenGL full screen whose frame is scaled to fill the screen.
+The frame is put into the Mac's memory only
+when something wants it there (the program reading the screen or drawing
+on it, a snapshot, or the program stopping drawing for half a second).
+macOS does the same with Metal (see 3D and games below).
+`BLUEBOX_PRESENT_GL_3D=0` reads every frame back as before. With
+`BLUEBOX_DEBUG_HOST=1` a run says which it does
+(`present: 3D frames shown from their own buffers ...`, `r3d_gl: 3D drawn
+on the presenter's EGL display ...`):
+
+    BLUEBOX_DEBUG_HOST=1 BLUEBOX_PRESENT_STATS=1 bluebox run Nanosaur 2>&1 | grep -E 'r3d_gl|present: 3D|3D [0-9]'
+
 `BLUEBOX_PRESENT_GL=0` keeps the processor's way and `BLUEBOX_PRESENT_GL=1`
 takes the GPU's even on llvmpipe. `BLUEBOX_PRESENT_STATS=1` prints, every
-second, the frames drawn and the main thread's time per frame.
+second, the frames drawn and the main thread's time per frame, and for 3D
+frames how many were shown on the GPU or read back and the emulator
+thread's time per frame.
 
 QuickDraw's pixel loops and the processor's conversion of the screen use
 the vector unit: NEON on arm64, and on x86-64 SSE2, SSSE3 or AVX2,
@@ -2582,6 +2602,20 @@ macOS asks once whether Blue Box may use it.
 3D is drawn by the Mac's GPU through Metal: QuickDraw 3D, RAVE and OpenGL
 (Apple's OpenGL 1.2 for Mac OS 9 and Conix's that X-Plane 4 carries, with
 GLU) are Blue Box's own, so nothing needs macOS's deprecated OpenGL. A
+frame drawn for a window on the screen stays on the GPU: the screen's
+presenter draws it from the renderer's own copy over the Mac's screen,
+at the window's scale (1.5x, 2x) and, for an OpenGL full screen that
+keeps the screen's size, scaled to fill it, pixel for pixel as it shows
+once the frame is in the Mac's memory. The frame goes into that memory
+only when something wants it there (the program reading or drawing on
+the screen, a snapshot, or the program stopping drawing for half a
+second); a headless run, with no window to show it, reads each frame back
+as before. `BLUEBOX_PRESENT_GL_3D=0` reads every frame back on macOS too,
+and `BLUEBOX_DEBUG_HOST=1` says which a run does:
+
+    BLUEBOX_DEBUG_HOST=1 BLUEBOX_PRESENT_STATS=1 bluebox run Nanosaur 2>&1 | grep -E 'present: 3D|3D [0-9]'
+
+A
 program's OpenGL errors can be watched with `BLUEBOX_GL_ERRORS=1 bluebox run
 ...`, which says each on stderr with the call it came from. OpenGL has its
 accumulation buffer (for pixel formats that ask for one), colour index mode

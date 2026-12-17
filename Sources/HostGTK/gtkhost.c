@@ -42,6 +42,7 @@
 #include "gtkcontrols.h"
 #include "machine.h"
 #include "present.h"
+#include "r3d.h"
 #include "rawkeys.h"
 
 /* ---- Keys ---- */
@@ -681,6 +682,37 @@ static void gpu_decide(GtkWidget *w)
 }
 
 static void gpu_release(gpointer sync) { present_gl_release_sync(sync); }
+
+/* Before the machine runs: QuickDraw 3D's, RAVE's and OpenGL's renderer
+ * (r3d_gl.c) put on GDK's EGL display, where its frames can be handed to
+ * the presenter's context without reading them back once gpu_decide puts
+ * the screen on the GPU (a program makes its first frames as its window
+ * opens, before then).  On the CPU's way they read back as before. */
+static void gpu_3d_display(void)
+{
+    const char *e = getenv("BLUEBOX_PRESENT_GL"), *e3 = getenv("BLUEBOX_PRESENT_GL_3D"), *gd = getenv("GALLIUM_DRIVER");
+    if ((e && e[0] == '0') || (e3 && e3[0] == '0') || (gd && !strcmp(gd, "virpipe")))
+        return; /* (virgl's vtest: see present_gl.c's setup_3d) */
+    GdkDisplay *d = gdk_display_get_default();
+    GError *err = NULL;
+    if (!d || !gdk_display_prepare_gl(d, &err)) {
+        g_clear_error(&err);
+        return;
+    }
+    void *egl = NULL;
+#ifdef GDK_WINDOWING_X11
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS /* (GTK 4.18 on: all of GDK's X11 calls) */
+    if (GDK_IS_X11_DISPLAY(d))
+        egl = gdk_x11_display_get_egl_display(d);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+#endif
+#ifdef GDK_WINDOWING_WAYLAND
+    if (GDK_IS_WAYLAND_DISPLAY(d))
+        egl = gdk_wayland_display_get_egl_display(d);
+#endif
+    if (egl)
+        r3dh_use_display(egl);
+}
 
 /* The presenter drew v's texture (rect of it new): GSK is handed it. */
 static void gpu_drawn(void *ctx, unsigned texture, int w, int h, const int32_t rect[4], void *sync)
@@ -5426,6 +5458,7 @@ int gtkhost_run(const gtkhost_options *o)
     else
         screen_open();
 
+    gpu_3d_display();
     g_timeout_add(100, visibility_tick, NULL);
     pthread_t thread;
     pthread_create(&thread, NULL, machine_thread, NULL);

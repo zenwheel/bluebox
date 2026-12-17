@@ -38,4 +38,12 @@ void r3dh_texture_upload(int slot, int level, int x, int y, int z, int width, in
 }
 bool r3dh_gl_fetch(void) { return false; }
 void r3dh_gl_set_fetch(bool fetch) {}
+bool r3dh_can_show(void) { return false; }
+void r3dh_use_display(void *egl) {}
+int r3dh_end_shown(int slot, bool keep, const present_3d_place *p, const uint8_t *mask, int depth, int *ring)
+{
+    return -1;
+}
+void r3dh_shown_read(int slot, int ring, uint32_t *pixels) {}
+void r3dh_shown_hide(int slot) {}
 #endif

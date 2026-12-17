@@ -312,6 +312,15 @@ typedef struct {
     id<MTLTexture> dstcopy;
     struct copy_point *copies;
     int ncopies, capcopies;
+    /* Shown on the GPU (r3dh_end_shown): two copies of the colour taken in
+     * turn for the presenter to draw from, the command buffer that made
+     * each and the vertices it drew from (not waited for), and last, the
+     * one taken last (-1: none yet); a buffer the copies are read back
+     * through when the guest's memory wants one. */
+    id<MTLTexture> shown[2];
+    id<MTLCommandBuffer> shown_cb[2];
+    id<MTLBuffer> shown_vbuf[2], shown_glvbuf[2], shownback;
+    int last, slot;
 }
 @end
 @implementation R3DFrame
@@ -348,6 +357,10 @@ static NSMutableDictionary<NSNumber *, id<MTLDepthStencilState>> *gl_depths;
 static NSMutableDictionary<NSNumber *, id<MTLSamplerState>> *gl_samplers;
 static id<MTLTexture> white3d;
 static int available = -1;
+/* Frames shown on the GPU: signalled after each copy for the presenter
+ * (present_metal_3d_show), the value the last one reached. */
+static id<MTLEvent> shown_event;
+static uint64_t shown_value;
 
 enum { MAX_TEXTURES = R3D_MAX_TEXTURES, MAX_FRAMES = R3D_MAX_FRAMES };
 static id<MTLTexture> textures[MAX_TEXTURES];
@@ -527,14 +540,20 @@ bool r3dh_frame_make(int slot, int width, int height)
                                        options:MTLResourceStorageModeShared];
     if (!f->color || !f->depth || !f->readback || !f->depthback)
         return false;
+    f->slot = slot;
+    f->last = -1;
+    r3dh_frame_drop(slot);
     frames[slot] = f;
     return true;
 }
 
 void r3dh_frame_drop(int slot)
 {
-    if (slot >= 0 && slot < MAX_FRAMES)
-        frames[slot] = nil;
+    if (slot < 0 || slot >= MAX_FRAMES)
+        return;
+    if (frames[slot] && frames[slot]->last >= 0)
+        present_metal_3d_forget(slot); /* (its textures live on in any drawing of them in flight) */
+    frames[slot] = nil;
 }
 
 bool r3dh_frame_make_gl(int slot, int width, int height, bool stencil)
@@ -582,11 +601,24 @@ static command *new_command(R3DFrame *o)
     return c;
 }
 
+/* The frame's copies for the presenter made (their command buffers done),
+ * before the processor writes into the buffers they read. */
+static void shown_settle(R3DFrame *o)
+{
+    for (int k = 0; k < 2; k++) {
+        if (o->shown_cb[k])
+            [o->shown_cb[k] waitUntilCompleted];
+        o->shown_cb[k] = nil;
+    }
+}
+
 void r3dh_begin(int slot, const uint32_t *pixels, uint32_t clear_argb, float clear_z)
 {
     R3DFrame *o = frame(slot);
     if (!o)
         return;
+    if (pixels)
+        shown_settle(o);
     o->nverts = o->ncmds = 0;
     o->clear_argb = clear_argb;
     o->clear_z = clear_z;
@@ -770,6 +802,8 @@ static MTLBlendOperation gl_blend_op(int e)
 
 bool r3dh_gl_fetch(void) { return r3dh_available() && gl_fs_logic && !gl_nofetch; }
 void r3dh_gl_set_fetch(bool fetch) { gl_nofetch = !fetch; }
+
+void r3dh_use_display(void *egl) {}
 
 /* Whether the draws read the colour buffer by a copy of it rather than by
  * framebuffer fetch. */
@@ -1120,7 +1154,7 @@ static const uint32_t *collect(R3DFrame *o);
 /* The frame's commands drawn; the colour (and depth) read back if asked.
  * keep: more of the frame follows, so its buffers are kept.  late: the
  * colour read back into a late buffer of its own, not waited for. */
-static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out, bool late)
+static void run_to(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out, bool late, int ring)
 {
     if (late && o->nlate == R3D_LATE_FRAMES) /* bounded: the oldest waited for and let go of */
         collect(o);
@@ -1204,29 +1238,35 @@ static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out, bool
                 rp.stencilAttachment.loadAction = MTLLoadActionLoad;
         }
         int next_copy = 0;
+        /* The vertices' buffers: a shown frame's of its copy's own, free
+         * once the copy two frames back was made. */
+        id<MTLBuffer> __strong *glvbp = ring >= 0 ? &o->shown_glvbuf[ring] : &o->glvbuf[vslot];
+        id<MTLBuffer> __strong *vbp = ring >= 0 ? &o->shown_vbuf[ring] : &o->vbuf[vslot];
+        if (ring >= 0 && o->shown_cb[ring] && (o->nglverts || o->nverts))
+            [o->shown_cb[ring] waitUntilCompleted];
         id<MTLBuffer> glvb = nil;
         if (o->nglverts) {
             NSUInteger len = (NSUInteger)o->nglverts * sizeof(r3d_glvertex);
-            if (o->glvbuf[vslot].length < len) {
+            if (glvbp[0].length < len) {
                 NSUInteger cap = 64 * sizeof(r3d_glvertex);
                 while (cap < len)
                     cap *= 2;
-                o->glvbuf[vslot] = [device newBufferWithLength:cap options:MTLResourceStorageModeShared];
+                *glvbp = [device newBufferWithLength:cap options:MTLResourceStorageModeShared];
             }
-            glvb = o->glvbuf[vslot];
+            glvb = *glvbp;
             if (glvb)
                 memcpy([glvb contents], o->glverts, len);
         }
         id<MTLBuffer> vb = nil;
         if (o->nverts) {
             NSUInteger len = (NSUInteger)o->nverts * sizeof(r3d_vertex);
-            if (o->vbuf[vslot].length < len) {
+            if (vbp[0].length < len) {
                 NSUInteger cap = 64 * sizeof(r3d_vertex);
                 while (cap < len)
                     cap *= 2;
-                o->vbuf[vslot] = [device newBufferWithLength:cap options:MTLResourceStorageModeShared];
+                *vbp = [device newBufferWithLength:cap options:MTLResourceStorageModeShared];
             }
-            vb = o->vbuf[vslot];
+            vb = *vbp;
             if (vb)
                 memcpy([vb contents], o->verts, len);
         }
@@ -1288,6 +1328,33 @@ static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out, bool
             [e drawPrimitives:p vertexStart:0 vertexCount:(NSUInteger)c->count];
         }
         [e endEncoding];
+        if (ring >= 0) {
+            /* For the presenter: the colour copied into its buffer once
+             * the presenter's drawings from what it had are done, the
+             * event signalled after; not waited for. */
+            uint64_t v = 0;
+            id<MTLEvent> read = (__bridge id<MTLEvent>)present_metal_3d_wait(o->slot, ring, &v);
+            if (read)
+                [cb encodeWaitForEvent:read value:v];
+            id<MTLBlitCommandEncoder> c = [cb blitCommandEncoder];
+            [c copyFromTexture:o->color
+                   sourceSlice:0
+                   sourceLevel:0
+                  sourceOrigin:MTLOriginMake(0, 0, 0)
+                    sourceSize:MTLSizeMake(w, h, 1)
+                     toTexture:o->shown[ring]
+              destinationSlice:0
+              destinationLevel:0
+             destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [c endEncoding];
+            [cb encodeSignalEvent:shown_event value:++shown_value];
+            [cb commit];
+            o->shown_cb[ring] = cb;
+            o->nverts = o->ncmds = o->nglverts = o->nglstates = 0;
+            if (keep)
+                o->color_src = o->depth_src = SRC_TEXTURE;
+            return;
+        }
         id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
         [b copyFromTexture:o->color
                      sourceSlice:0
@@ -1331,6 +1398,11 @@ static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out, bool
     }
 }
 
+static void run(R3DFrame *o, bool keep, uint32_t *pixels, float *depth_out, bool late)
+{
+    run_to(o, keep, pixels, depth_out, late, -1);
+}
+
 void r3dh_end(int slot, uint32_t *pixels)
 {
     R3DFrame *o = frame(slot);
@@ -1350,6 +1422,85 @@ void r3dh_flush_late(int slot)
     R3DFrame *o = frame(slot);
     if (o)
         run(o, true, NULL, NULL, true);
+}
+
+/* ---- Frames shown on the GPU ----
+ *
+ * A frame for the screen, where the presenter draws on this device
+ * (present_metal_3d_device: a surface shows the screen on the GPU), is not
+ * read back: its colour is copied on the GPU into one of two textures of
+ * its own, taken in turn, which the presenter draws from
+ * (present_metal_3d_show), waiting on the GPU for shown_event's value.
+ * Before a texture is copied into again, the command buffer waits, on the
+ * GPU too, for the presenter's drawings from it (present_metal_3d_wait).
+ * It is read back only when the guest's memory wants it (r3dh_shown_read). */
+
+bool r3dh_can_show(void)
+{
+    return available > 0 && device && present_metal_3d_device() == (__bridge void *)device;
+}
+
+int r3dh_end_shown(int slot, bool keep, const present_3d_place *p, const uint8_t *mask, int depth, int *ring)
+{
+    R3DFrame *o = frame(slot);
+    if (!o || !r3dh_can_show())
+        return -1;
+    int k = o->last == 0 ? 1 : 0;
+    @autoreleasepool {
+        if (!shown_event)
+            shown_event = [device newEvent];
+        if (!o->shown[k]) {
+            MTLTextureDescriptor *td =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                   width:(NSUInteger)o->width
+                                                                  height:(NSUInteger)o->height
+                                                               mipmapped:NO];
+            td.usage = MTLTextureUsageShaderRead;
+            td.storageMode = MTLStorageModePrivate;
+            o->shown[k] = [device newTextureWithDescriptor:td];
+        }
+        if (!shown_event || !o->shown[k])
+            return -1;
+        run_to(o, keep, NULL, NULL, false, k);
+        o->last = k;
+        *ring = k;
+        return present_metal_3d_show(slot, k, (__bridge void *)o->shown[k], (__bridge void *)shown_event, shown_value,
+                                     p, mask, depth)
+                   ? 1
+                   : 0;
+    }
+}
+
+void r3dh_shown_hide(int slot) { present_metal_3d_hide(slot); }
+
+void r3dh_shown_read(int slot, int ring, uint32_t *pixels)
+{
+    R3DFrame *o = frame(slot);
+    if (!o || ring < 0 || ring > 1 || !o->shown[ring])
+        return;
+    @autoreleasepool {
+        NSUInteger w = (NSUInteger)o->width, h = (NSUInteger)o->height;
+        if (!o->shownback)
+            o->shownback = [device newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
+        if (!o->shownback)
+            return;
+        /* (After the copy into it: one queue, its command buffers in turn.) */
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+        [b copyFromTexture:o->shown[ring]
+                         sourceSlice:0
+                         sourceLevel:0
+                        sourceOrigin:MTLOriginMake(0, 0, 0)
+                          sourceSize:MTLSizeMake(w, h, 1)
+                            toBuffer:o->shownback
+                   destinationOffset:0
+              destinationBytesPerRow:w * 4
+            destinationBytesPerImage:w * h * 4];
+        [b endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        memcpy(pixels, [o->shownback contents], w * h * 4);
+    }
 }
 
 void r3dh_read_stencil(int slot, uint8_t *stencil)
@@ -1393,6 +1544,7 @@ void r3dh_write_stencil(int slot, const uint8_t *stencil)
         return;
     if (o->ncmds || o->depth_src != SRC_TEXTURE || o->color_src != SRC_TEXTURE)
         run(o, true, NULL, NULL, false);
+    shown_settle(o);
     @autoreleasepool {
         NSUInteger w = (NSUInteger)o->width, h = (NSUInteger)o->height;
         memcpy([o->stencilback contents], stencil, w * h);
@@ -1448,6 +1600,7 @@ void r3dh_write(int slot, const uint32_t *pixels, const float *depth)
         return;
     if (o->ncmds) /* what was drawn before stays before */
         run(o, true, NULL, NULL, false);
+    shown_settle(o);
     size_t n = (size_t)o->width * (size_t)o->height * 4;
     if (pixels) {
         memcpy([o->readback contents], pixels, n);
@@ -1593,7 +1746,7 @@ void r3dh_texture_read(int slot, uint32_t *pixels)
 void r3dh_drop_all(void)
 {
     for (int i = 0; i < MAX_FRAMES; i++)
-        frames[i] = nil;
+        r3dh_frame_drop(i);
     for (int i = 0; i < MAX_TEXTURES; i++)
         textures[i] = nil;
 }

@@ -90,10 +90,11 @@ static const char *fragment_float_source =
     "uniform sampler2D shape;\n"
     "uniform sampler2D desk;\n"
     "uniform sampler2D kept;\n"
+    "uniform sampler2D l3d;\n"
     "#define AT(t, p) floor(texelFetch(t, ivec2(p), 0) * 255.0 + 0.5)\n"
     "uniform vec2 origin, size, dst;\n"
     "uniform float width, height, depth, brightness, lut_on, sharp, by_word;\n"
-    "uniform float has_shape, shape_x, shape_y, shape_w, shape_h, has_desk, has_kept;\n"
+    "uniform float has_shape, shape_x, shape_y, shape_w, shape_h, has_desk, has_kept, has3d;\n"
     "uniform vec4 clip;\n"
     "out vec4 frag;\n"
     "float idiv(float a, float d) { return floor((a + 0.5) / d); }\n"
@@ -112,6 +113,7 @@ static const char *fragment_float_source =
     "vec3 px(float x, float y) {\n"
     "  vec3 c;\n"
     "  if (x < 0.0 || y < 0.0 || x >= width || y >= height) c = vec3(255.0);\n"
+    "  else if (has3d != 0.0 && AT(l3d, vec2(x, y)).a != 0.0) c = AT(l3d, vec2(x, y)).rgb;\n"
     "  else if (depth == 32.0) {\n"
     "    if (by_word != 0.0) c = AT(src, vec2(x, y)).gba;\n"
     "    else c = vec3(byte_at(x * 4.0 + 1.0, y), byte_at(x * 4.0 + 2.0, y), byte_at(x * 4.0 + 3.0, y));\n"
@@ -173,12 +175,13 @@ static const char *fragment_int_source =
     "uniform sampler2D shape;\n" /* the window's shape: 0 out, 1 in, 2 under a window in front */
     "uniform sampler2D desk;\n"  /* 0 where the desktop shows */
     "uniform sampler2D kept;\n"  /* the window's own pixels where its shape is 2 */
+    "uniform sampler2D l3d;\n"   /* 3D frames shown on the GPU: their colours, alpha 255 where shown */
     /* A texel's bytes as they went up (each k/255 exactly, so rounding
      * gives k back). */
     "#define AT(t, p) uvec4(texelFetch(t, p, 0) * 255.0 + 0.5)\n"
     "uniform vec2 origin, size, dst;\n"
     "uniform int width, height, depth, brightness, lut_on, sharp, by_word;\n"
-    "uniform int has_shape, shape_x, shape_y, shape_w, shape_h, has_desk, has_kept;\n"
+    "uniform int has_shape, shape_x, shape_y, shape_w, shape_h, has_desk, has_kept, has3d;\n"
     "uniform ivec4 clip;\n"
     "out vec4 frag;\n"
     "uint byte_at(int off, int y) {\n"
@@ -189,6 +192,7 @@ static const char *fragment_int_source =
     "uvec3 px(int x, int y) {\n"
     "  uvec3 c;\n"
     "  if (x < 0 || y < 0 || x >= width || y >= height) c = uvec3(255u);\n"
+    "  else if (has3d != 0 && AT(l3d, ivec2(x, y)).a != 0u) c = AT(l3d, ivec2(x, y)).rgb;\n"
     "  else if (depth == 32) {\n"
     "    if (by_word != 0) c = AT(src, ivec2(x, y)).gba;\n"
     "    else c = uvec3(byte_at(x * 4 + 1, y), byte_at(x * 4 + 2, y), byte_at(x * 4 + 3, y));\n"
@@ -242,16 +246,47 @@ static const char *fragment_int_source =
     "  frag = vec4(c / 255.0 * a, a);\n"
     "}\n";
 
+/* The 3D layer drawn (3D frames shown on the GPU): each frame's pixels
+ * where its mask says, at the screen's place, its colours as the screen's
+ * depth keeps them (16 bits: five bits a channel, widened as the screen
+ * shader widens them), alpha 255; the screen shader takes the layer's
+ * pixel wherever its alpha isn't 0.  A frame scaled to its place takes
+ * CopyBits's pixel: the frame's sorg + p * ssize / dsize, whole numbers
+ * (the float division's quotient put right by its products, which are
+ * exact).  Float arithmetic only, as the screen's float form. */
+static const char *layer_source =
+    "uniform sampler2D frame;\n"
+    "uniform sampler2D mask;\n"
+    "uniform vec2 org, sorg, ssize, dsize;\n"
+    "uniform float sixteen;\n"
+    "#define AT(t, p) floor(texelFetch(t, ivec2(p), 0) * 255.0 + 0.5)\n"
+    "out vec4 frag;\n"
+    "vec2 quot(vec2 a, vec2 d) {\n"
+    "  vec2 q = floor((a + 0.5) / d);\n"
+    "  q -= vec2(greaterThan(q * d, a));\n"
+    "  q += vec2(lessThanEqual((q + 1.0) * d, a));\n"
+    "  return q;\n"
+    "}\n"
+    "void main() {\n"
+    "  vec2 p = floor(gl_FragCoord.xy) - org;\n"
+    "  if (AT(mask, p).r == 0.0) discard;\n"
+    "  vec2 f = ssize == dsize ? sorg + p : sorg + quot(p * ssize, dsize);\n"
+    "  vec3 c = AT(frame, f).rgb;\n"
+    "  if (sixteen != 0.0) { vec3 f = floor((c + 0.5) / 8.0); c = f * 8.0 + floor((f + 0.5) / 4.0); }\n"
+    "  frag = vec4(c / 255.0, 1.0);\n"
+    "}\n";
+
 enum {
     U_ORIGIN, U_SIZE, U_DST, U_WIDTH, U_HEIGHT, U_DEPTH, U_BRIGHTNESS, U_LUT_ON, U_SHARP, U_PACKED, U_HAS_SHAPE,
-    U_SHAPE_X, U_SHAPE_Y, U_SHAPE_W, U_SHAPE_H, U_HAS_DESK, U_HAS_KEPT, U_CLIP, U_COUNT
+    U_SHAPE_X, U_SHAPE_Y, U_SHAPE_W, U_SHAPE_H, U_HAS_DESK, U_HAS_KEPT, U_HAS3D, U_CLIP, U_COUNT
 };
 static const char *const uniform_names[U_COUNT] = {
     "origin", "size", "dst", "width", "height", "depth", "brightness", "lut_on", "sharp", "by_word", "has_shape",
-    "shape_x", "shape_y", "shape_w", "shape_h", "has_desk", "has_kept", "clip"
+    "shape_x", "shape_y", "shape_w", "shape_h", "has_desk", "has_kept", "has3d", "clip"
 };
-/* The texture units: src, clut, lut, shape, desk, kept. */
-static const char *const sampler_names[6] = { "src", "clut", "lut", "shape", "desk", "kept" };
+/* The texture units: src, clut, lut, shape, desk, kept, l3d. */
+enum { UNITS = 7 };
+static const char *const sampler_names[UNITS] = { "src", "clut", "lut", "shape", "desk", "kept", "l3d" };
 
 /* Everything looked at once in this many refreshes when anything ran:
  * the safety net under the tracking of writes, or the comparison without
@@ -335,6 +370,49 @@ static bool test_drop;
 /* BLUEBOX_DEBUG_HOST: what draws, and GL's errors after each step. */
 static int debug = -1;
 static int errors_told;
+
+/* 3D frames shown on the GPU (present_gl_3d_show): each by its frame's
+ * slot in r3d_gl.c, its two buffers as that context's EGLImages and as
+ * textures of ours, the one shown and the fence after its drawing there,
+ * our fence after the last drawing that read each, where it goes and its
+ * mask.  Changed by the machine's thread and drawn by the host's, under
+ * f3d_lock (the whole of a drawing of the layer, so that r3d_gl waiting
+ * for a buffer (present_gl_3d_wait) waits for it). */
+enum { MAX_3D = 16 };
+struct frame3d {
+    int slot; /* -1: a free entry */
+    bool on, gone;
+    void *image[2];
+    GLuint tex[2];
+    EGLSyncKHR read[2];
+    int ring;
+    EGLSyncKHR ready;
+    present_3d_place p; /* (x, y, w, h: the screen's rectangle, the mask's size) */
+    int depth;
+    uint8_t *mask;
+    bool mask_new;
+    GLuint mask_tex;
+};
+static pthread_mutex_t f3d_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct frame3d f3d[MAX_3D];
+static bool f3d_init;
+/* Changed since the layer was drawn, and the screen rows that changed. */
+static bool f3d_changed;
+static int f3d_y0, f3d_y1;
+/* What draws them: the display, EGL's and GL's functions, the layer (the
+ * screen's size, RGBA8) and its program. */
+typedef void (*image_target_fn)(GLenum target, void *image);
+static EGLDisplay gl3d_display = EGL_NO_DISPLAY;
+static bool gl3d_ok;
+static image_target_fn image_target;
+static PFNEGLCREATESYNCKHRPROC create_sync;
+static PFNEGLDESTROYSYNCKHRPROC destroy_sync;
+static PFNEGLCLIENTWAITSYNCKHRPROC client_wait;
+static PFNEGLWAITSYNCKHRPROC server_wait;
+static GLuint l3d_prog, l3d_tex, l3d_fbo;
+static GLint l3d_u_org, l3d_u_sorg, l3d_u_ssize, l3d_u_dsize, l3d_u_sixteen;
+static int l3d_w, l3d_h;
+static bool l3d_any; /* anything in the layer */
 
 /* With the context current: whether GL has no error, any there was told
  * with the step it followed (a few at most, more with BLUEBOX_DEBUG_HOST). */
@@ -432,6 +510,8 @@ static void read_renderer(void)
 }
 
 static void probe_run(void);
+static void setup_3d(void);
+static void stop_3d(void);
 
 bool present_gl_use_context(bool (*make_current)(void *), void *ctx, bool es)
 {
@@ -522,7 +602,7 @@ static bool build_screen(struct screen_prog *p, bool fl, char *log, size_t len)
     glUseProgram(p->id);
     for (int i = 0; i < U_COUNT; i++)
         p->u[i] = glGetUniformLocation(p->id, uniform_names[i]);
-    for (int i = 0; i < 6; i++)
+    for (int i = 0; i < UNITS; i++)
         glUniform1i(glGetUniformLocation(p->id, sampler_names[i]), i);
     return true;
 }
@@ -631,6 +711,8 @@ bool present_start(void)
         started = setup();
         if (started && debug)
             fprintf(stderr, "present: the screen's shader in its %s form\n", prog.fl ? "float" : "int");
+        if (started)
+            setup_3d();
         if (!started)
             fprintf(stderr, "present: the GPU presenter couldn't start on %s: the screen is drawn by the CPU\n", renderer);
         done_current();
@@ -1010,6 +1092,390 @@ static void update_desk(const int32_t *bands, int n, bool all)
     desk_valid = true;
 }
 
+/* ---- 3D frames shown on the GPU ---- */
+
+/* With the context current: whether GL names ext. */
+static bool gl_extension(const char *ext)
+{
+    GLint n = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &n);
+    for (GLint i = 0; i < n; i++) {
+        const char *e = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)i);
+        if (e && !strcmp(e, ext))
+            return true;
+    }
+    return false;
+}
+
+/* With the context current, the presenter started: whether its context
+ * can draw r3d_gl's frames, and its program for them made; why not told. */
+static void setup_3d(void)
+{
+    gl3d_ok = false;
+    if (!f3d_init) {
+        for (int i = 0; i < MAX_3D; i++)
+            f3d[i].slot = -1;
+        f3d_init = true;
+    }
+    const char *e = getenv("BLUEBOX_PRESENT_GL_3D"), *why = NULL;
+    EGLDisplay d = eglGetCurrentDisplay();
+    const char *ext = d != EGL_NO_DISPLAY ? eglQueryString(d, EGL_EXTENSIONS) : NULL;
+    image_target = (image_target_fn)eglGetProcAddress("glEGLImageTargetTexture2DOES");
+    create_sync = (PFNEGLCREATESYNCKHRPROC)eglGetProcAddress("eglCreateSyncKHR");
+    destroy_sync = (PFNEGLDESTROYSYNCKHRPROC)eglGetProcAddress("eglDestroySyncKHR");
+    client_wait = (PFNEGLCLIENTWAITSYNCKHRPROC)eglGetProcAddress("eglClientWaitSyncKHR");
+    server_wait = ext && strstr(ext, "EGL_KHR_wait_sync") ? (PFNEGLWAITSYNCKHRPROC)eglGetProcAddress("eglWaitSyncKHR")
+                                                          : NULL;
+    const char *gd = getenv("GALLIUM_DRIVER");
+    if (e && e[0] == '0')
+        why = "BLUEBOX_PRESENT_GL_3D=0";
+    else if (host_given && gd && !strcmp(gd, "virpipe"))
+        /* virgl's vtest (a test's stand-in for a VM's virtio-gpu): one
+         * socket for all of a display's contexts, which a host's thread
+         * and the machine's drawing at once garble. */
+        why = "virgl through vtest (GALLIUM_DRIVER=virpipe) takes one thread's drawing at a time";
+    else if (!ext)
+        why = "the context isn't EGL's";
+    else if (!strstr(ext, "EGL_KHR_image_base") || !strstr(ext, "EGL_KHR_fence_sync"))
+        why = "EGL has no images or fences";
+    else if (!image_target || !create_sync || !destroy_sync || !client_wait || !gl_extension("GL_OES_EGL_image"))
+        why = "GL takes no EGLImages";
+    if (!why) {
+        char log[2048];
+        l3d_prog = link_program(layer_source, log, sizeof log);
+        if (!l3d_prog) {
+            fprintf(stderr, "present: the 3D layer's shader didn't build: %s\n", log);
+            why = "its shader didn't build";
+        } else {
+            glUseProgram(l3d_prog);
+            glUniform1i(glGetUniformLocation(l3d_prog, "frame"), 0);
+            glUniform1i(glGetUniformLocation(l3d_prog, "mask"), 1);
+            l3d_u_org = glGetUniformLocation(l3d_prog, "org");
+            l3d_u_sorg = glGetUniformLocation(l3d_prog, "sorg");
+            l3d_u_ssize = glGetUniformLocation(l3d_prog, "ssize");
+            l3d_u_dsize = glGetUniformLocation(l3d_prog, "dsize");
+            l3d_u_sixteen = glGetUniformLocation(l3d_prog, "sixteen");
+            glUseProgram(0);
+        }
+    }
+    gl_ok("the 3D layer's setup");
+    if (why) {
+        if (debug)
+            fprintf(stderr, "present: 3D frames read back to the screen's memory (%s)\n", why);
+        return;
+    }
+    gl3d_display = d;
+    gl3d_ok = true;
+    if (debug)
+        fprintf(stderr, "present: 3D frames shown from their own buffers through EGLImages, no read back; "
+                        "fences %s\n", server_wait ? "waited for on the GPU" : "waited for here");
+}
+
+static bool test_3d;
+void present_3d_test(bool on) { test_3d = on; }
+void *present_gl_3d_display(void) { return started == 1 && gl3d_ok && (host_given || test_3d) ? gl3d_display : NULL; }
+
+/* Under f3d_lock: slot's entry (one made if make), or NULL. */
+static struct frame3d *f3d_find(int slot, bool make)
+{
+    struct frame3d *free_one = NULL;
+    for (int i = 0; i < MAX_3D; i++) {
+        if (f3d[i].slot == slot && !f3d[i].gone)
+            return &f3d[i];
+        if (f3d[i].slot < 0 && !free_one)
+            free_one = &f3d[i];
+    }
+    if (!make || !free_one)
+        return NULL;
+    memset(free_one, 0, sizeof *free_one);
+    free_one->slot = slot;
+    return free_one;
+}
+
+/* Under f3d_lock: the rows of f's place to be drawn again. */
+static void f3d_rows(const struct frame3d *f)
+{
+    if (!f3d_changed || f->p.y < f3d_y0)
+        f3d_y0 = f->p.y;
+    if (!f3d_changed || f->p.y + f->p.h > f3d_y1)
+        f3d_y1 = f->p.y + f->p.h;
+    f3d_changed = true;
+}
+
+bool present_gl_3d_show(int slot, int ring, void *image, void *ready, const present_3d_place *p, const uint8_t *mask,
+                        int depth)
+{
+    int w = p->w, h = p->h;
+    if (ring < 0 || ring > 1 || !image || w <= 0 || h <= 0 || p->sw <= 0 || p->sh <= 0 || !present_gl_3d_display())
+        return false;
+    pthread_mutex_lock(&f3d_lock);
+    struct frame3d *f = f3d_find(slot, true);
+    if (f) {
+        if (f->on)
+            f3d_rows(f);
+        f->image[ring] = image; /* (the same each time: the frame's buffers live as long as it does) */
+        f->ring = ring;
+        f->ready = ready;
+        f->depth = depth;
+        size_t n = (size_t)w * (size_t)h;
+        if (!f->mask || f->p.w != w || f->p.h != h || memcmp(f->mask, mask, n)) {
+            uint8_t *m = f->p.w == w && f->p.h == h && f->mask ? f->mask : bb_host_realloc(f->mask, n);
+            if (m) {
+                memcpy(m, mask, n);
+                f->mask = m;
+                f->mask_new = true;
+            }
+        }
+        f->p = *p;
+        f->on = f->mask != NULL;
+        f3d_rows(f);
+    }
+    bool ok = f && f->on;
+    pthread_mutex_unlock(&f3d_lock);
+    return ok;
+}
+
+void present_gl_3d_hide(int slot)
+{
+    pthread_mutex_lock(&f3d_lock);
+    struct frame3d *f = f3d_find(slot, false);
+    if (f && f->on) {
+        f->on = false;
+        f3d_rows(f);
+    }
+    pthread_mutex_unlock(&f3d_lock);
+}
+
+void present_gl_3d_forget(int slot)
+{
+    pthread_mutex_lock(&f3d_lock);
+    struct frame3d *f = f3d_find(slot, false);
+    if (f) {
+        if (f->on)
+            f3d_rows(f);
+        f->on = false;
+        f->gone = true; /* our textures of its images deleted at the next drawing */
+        f->image[0] = f->image[1] = NULL;
+        f->ready = NULL;
+        f3d_changed = true;
+    }
+    pthread_mutex_unlock(&f3d_lock);
+}
+
+void present_gl_3d_wait(int slot, int ring)
+{
+    if (ring < 0 || ring > 1)
+        return;
+    pthread_mutex_lock(&f3d_lock);
+    struct frame3d *f = f3d_find(slot, false);
+    EGLSyncKHR s = f ? f->read[ring] : NULL;
+    if (f)
+        f->read[ring] = NULL;
+    pthread_mutex_unlock(&f3d_lock);
+    if (s) {
+        client_wait(gl3d_display, s, 0, 100000000); /* (flushed when it was made) */
+        destroy_sync(gl3d_display, s);
+    }
+}
+
+/* Under f3d_lock, the context current: f's GL objects let go of. */
+static void f3d_drop(struct frame3d *f)
+{
+    glDeleteTextures(2, f->tex);
+    if (f->mask_tex)
+        glDeleteTextures(1, &f->mask_tex);
+    for (int k = 0; k < 2; k++)
+        if (f->read[k])
+            destroy_sync(gl3d_display, f->read[k]);
+    bb_host_free(f->mask);
+    memset(f, 0, sizeof *f);
+    f->slot = -1;
+}
+
+/* With the lock held and the context current: the 3D layer drawn again if
+ * a frame shown changed (or the screen's size did), the screen rows it
+ * changed in [*y0, *y1) (empty: none).  Before the screen's rows are
+ * copied: a frame is put into the guest's memory before it is hidden, so
+ * a frame hidden here is in the rows copied after. */
+static void compose_3d(int *ry0, int *ry1)
+{
+    *ry0 = *ry1 = 0;
+    if (!gl3d_ok)
+        return;
+    pthread_mutex_lock(&f3d_lock);
+    for (int i = 0; i < MAX_3D; i++)
+        if (f3d[i].gone)
+            f3d_drop(&f3d[i]);
+    present_state st;
+    present_screen_state(&st);
+    int W = st.width, H = st.height;
+    bool remake = W > 0 && H > 0 && (!l3d_tex || l3d_w != W || l3d_h != H);
+    if (!remake && !f3d_changed) {
+        pthread_mutex_unlock(&f3d_lock);
+        return;
+    }
+    if (W <= 0 || H <= 0) {
+        pthread_mutex_unlock(&f3d_lock);
+        return;
+    }
+    int y0 = f3d_y0, y1 = f3d_y1;
+    f3d_changed = false;
+    if (remake) {
+        if (l3d_tex)
+            glDeleteTextures(1, &l3d_tex);
+        glGenTextures(1, &l3d_tex);
+        glBindTexture(GL_TEXTURE_2D, l3d_tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        if (!l3d_fbo)
+            glGenFramebuffers(1, &l3d_fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, l3d_fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, l3d_tex, 0);
+        l3d_w = W, l3d_h = H;
+        y0 = 0, y1 = H;
+    }
+    /* The rows that changed (a frame's place before and now) again, each
+     * frame there shown over what was before it; the rest kept. */
+    y0 = y0 < 0 ? 0 : y0;
+    y1 = y1 > H ? H : y1;
+    glBindFramebuffer(GL_FRAMEBUFFER, l3d_fbo);
+    glViewport(0, 0, W, H);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, y0, W, y1 > y0 ? y1 - y0 : 0);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_CULL_FACE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    l3d_any = false;
+    glUseProgram(l3d_prog);
+    glBindVertexArray(vao);
+    for (int i = 0; i < MAX_3D; i++) {
+        struct frame3d *f = &f3d[i];
+        if (f->slot < 0 || !f->on)
+            continue;
+        int k = f->ring;
+        if (!f->tex[k] && f->image[k]) {
+            glActiveTexture(GL_TEXTURE0);
+            glGenTextures(1, &f->tex[k]);
+            glBindTexture(GL_TEXTURE_2D, f->tex[k]);
+            image_target(GL_TEXTURE_2D, f->image[k]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            if (!gl_ok("a 3D frame's EGLImage taken")) {
+                glDeleteTextures(1, &f->tex[k]);
+                f->tex[k] = 0;
+            }
+        }
+        if (!f->tex[k])
+            continue;
+        l3d_any = true;
+        int fy0 = f->p.y > y0 ? f->p.y : y0, fy1 = f->p.y + f->p.h < y1 ? f->p.y + f->p.h : y1;
+        if (fy0 >= fy1)
+            continue; /* (as it was) */
+        if (f->mask_new || !f->mask_tex) {
+            if (f->mask_tex)
+                glDeleteTextures(1, &f->mask_tex);
+            glActiveTexture(GL_TEXTURE1);
+            f->mask_tex = byte_texture(GL_RED, f->p.w, f->p.h, f->mask);
+            f->mask_new = false;
+        }
+        if (f->ready) { /* its drawing done (on the GPU where EGL can wait there) */
+            if (server_wait)
+                server_wait(gl3d_display, f->ready, 0);
+            else
+                client_wait(gl3d_display, f->ready, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR, 100000000);
+        }
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, f->tex[k]);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, f->mask_tex);
+        glUniform2f(l3d_u_org, (float)f->p.x, (float)f->p.y);
+        glUniform2f(l3d_u_sorg, (float)f->p.sx, (float)f->p.sy);
+        glUniform2f(l3d_u_ssize, (float)f->p.sw, (float)f->p.sh);
+        glUniform2f(l3d_u_dsize, (float)f->p.w, (float)f->p.h);
+        glUniform1f(l3d_u_sixteen, f->depth == 16 ? 1.0f : 0.0f);
+        glScissor(f->p.x, fy0, f->p.w, fy1 - fy0);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        if (f->read[k])
+            destroy_sync(gl3d_display, f->read[k]);
+        f->read[k] = create_sync(gl3d_display, EGL_SYNC_FENCE_KHR, NULL);
+        if (f->read[k] == EGL_NO_SYNC_KHR)
+            f->read[k] = NULL;
+    }
+    glDisable(GL_SCISSOR_TEST);
+    glBindVertexArray(0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glFlush(); /* (the fences flushed before r3d_gl waits for them) */
+    gl_step("the 3D layer drawn");
+    pthread_mutex_unlock(&f3d_lock);
+    *ry0 = y0;
+    *ry1 = y1;
+}
+
+/* Rows [y0, y1) added to bands (n of them, ascending; the number now). */
+static int bands_merge(int32_t *bands, int n, int y0, int y1)
+{
+    if (y1 <= y0)
+        return n;
+    /* Merged into the bands in order (they are kept ascending): those it
+     * meets taken into it. */
+    int32_t out[MAX_BANDS * 2];
+    int m = 0;
+    bool put = false;
+    for (int i = 0; i <= n; i++) {
+        int a, b;
+        if (i < n && bands[i * 2 + 1] < y0) {
+            a = bands[i * 2], b = bands[i * 2 + 1];
+        } else if (!put) {
+            a = y0, b = y1;
+            for (; i < n && bands[i * 2] <= y1; i++) {
+                a = bands[i * 2] < a ? bands[i * 2] : a;
+                b = bands[i * 2 + 1] > b ? bands[i * 2 + 1] : b;
+            }
+            i--;
+            put = true;
+        } else if (i < n) {
+            a = bands[i * 2], b = bands[i * 2 + 1];
+        } else {
+            break;
+        }
+        if (m == MAX_BANDS) { /* the last widened over the rest */
+            out[m * 2 - 1] = b > out[m * 2 - 1] ? b : out[m * 2 - 1];
+            continue;
+        }
+        out[m * 2] = a, out[m * 2 + 1] = b;
+        m++;
+    }
+    memcpy(bands, out, (size_t)m * 2 * sizeof *out);
+    return m;
+}
+
+/* With the lock held and the context current: everything of the 3D
+ * layer's let go of. */
+static void stop_3d(void)
+{
+    pthread_mutex_lock(&f3d_lock);
+    for (int i = 0; i < MAX_3D && f3d_init; i++)
+        if (f3d[i].slot >= 0)
+            f3d_drop(&f3d[i]);
+    if (l3d_tex)
+        glDeleteTextures(1, &l3d_tex);
+    if (l3d_fbo)
+        glDeleteFramebuffers(1, &l3d_fbo);
+    if (l3d_prog)
+        glDeleteProgram(l3d_prog);
+    l3d_tex = l3d_fbo = l3d_prog = 0;
+    l3d_w = l3d_h = 0;
+    l3d_any = gl3d_ok = false;
+    f3d_changed = false;
+    pthread_mutex_unlock(&f3d_lock);
+}
+
 /* ---- Drawing ---- */
 
 /* With the context current: s's kept pixels that changed put on the GPU. */
@@ -1081,12 +1547,15 @@ static void encode(struct present_surface *s, int out_w, int out_h, const int32_
     iv[U_WIDTH] = st->width, iv[U_HEIGHT] = st->height, iv[U_DEPTH] = st->depth;
     iv[U_BRIGHTNESS] = st->brightness, iv[U_LUT_ON] = st->lut_on, iv[U_SHARP] = sharp, iv[U_PACKED] = src_packed;
     iv[U_HAS_SHAPE] = has_shape, iv[U_SHAPE_X] = sx, iv[U_SHAPE_Y] = sy, iv[U_SHAPE_W] = s->sw, iv[U_SHAPE_H] = s->sh;
-    iv[U_HAS_DESK] = has_desk, iv[U_HAS_KEPT] = has_kept;
+    /* The 3D layer, but not while a held move shows a window's own pixels
+     * at another place (a move puts the frames into memory first). */
+    bool has3d = l3d_any && l3d_tex && l3d_w == st->width && l3d_h == st->height && src == src_tex;
+    iv[U_HAS_DESK] = has_desk, iv[U_HAS_KEPT] = has_kept, iv[U_HAS3D] = has3d;
     iv[U_CLIP] = cx0, iv[U_CLIP + 1] = cy0, iv[U_CLIP + 2] = cx1, iv[U_CLIP + 3] = cy1;
     screen_uniforms(&prog, f, iv);
-    GLuint units[6] = { src, clut_tex, lut_tex, has_shape ? s->shape_tex : dummy, has_desk ? desk_tex : dummy,
-                        has_kept ? s->kept_tex : dummy4 };
-    for (int i = 0; i < 6; i++) {
+    GLuint units[UNITS] = { src, clut_tex, lut_tex, has_shape ? s->shape_tex : dummy, has_desk ? desk_tex : dummy,
+                            has_kept ? s->kept_tex : dummy4, has3d ? l3d_tex : dummy4 };
+    for (int i = 0; i < UNITS; i++) {
         glActiveTexture(GL_TEXTURE0 + (GLenum)i);
         glBindTexture(GL_TEXTURE_2D, units[i]);
     }
@@ -1218,8 +1687,11 @@ static void refresh(struct present_surface *only)
     int n = 0;
     if (!only) {
         present_stats_look();
+        int y0, y1;
+        compose_3d(&y0, &y1);
         n = update_copy(bands, false, &all, &scanned);
         gl_step("the screen's rows uploaded");
+        n = bands_merge(bands, n, y0, y1);
     }
     /* The copy is taken (or nothing to read): the program may go on. */
     if (seq) {
@@ -1385,6 +1857,7 @@ void present_gl_stop(void)
             glDeleteSync(dead_syncs[i]);
         ndead = 0;
         pthread_mutex_unlock(&sync_lock);
+        stop_3d();
         GLuint t[8] = { src_tex, clut_tex, lut_tex, desk_tex, hold_tex, dummy, dummy4, 0 };
         glDeleteTextures(7, t);
         glDeleteBuffers(1, &vbo);
@@ -1637,8 +2110,8 @@ static void probe_screen(bool fl, int depth, bool lut_on, int bright, const uint
             probe_target(ow, PRB_H);
             glActiveTexture(GL_TEXTURE0);
             GLuint src = byte_texture(packed ? GL_RGBA : GL_RED, packed ? PRB_RB / 4 : PRB_RB, PRB_H, scr);
-            GLuint units[6] = { src, clut_t, lut_t, one, one, one4 };
-            for (int i = 5; i >= 0; i--) {
+            GLuint units[UNITS] = { src, clut_t, lut_t, one, one, one4, one4 };
+            for (int i = UNITS - 1; i >= 0; i--) {
                 glActiveTexture(GL_TEXTURE0 + (GLenum)i);
                 glBindTexture(GL_TEXTURE_2D, units[i]);
             }
@@ -1658,6 +2131,204 @@ static void probe_screen(bool fl, int depth, bool lut_on, int bright, const uint
     probe_errors(errors, sizeof errors);
     probe_line(name, !bad && !strcmp(errors, "none"), what, errors);
     glDeleteProgram(p.id);
+}
+
+/* The 3D path (r3d_gl's frames shown here without reading them back): a
+ * texture made in another context on this EGL display (OpenGL 3.3 core,
+ * as r3d_gl's), taken here through an EGLImage after a fence; the 3D
+ * layer's shader drawing it through a mask at 32 and 16 bits; and the
+ * screen shader, both forms, taking the layer's pixels where it has them.
+ * The host's context is made current again as it was (GDK keeps note of
+ * which is current). */
+static void probe_3d(const uint8_t *scr, GLuint clut_t, GLuint lut_t, GLuint one, GLuint one4)
+{
+    enum { N = PRB_W * PRB_H };
+    char what[200], errors[64];
+    EGLDisplay d = eglGetCurrentDisplay();
+    const char *ext = d != EGL_NO_DISPLAY ? eglQueryString(d, EGL_EXTENSIONS) : NULL;
+    PFNEGLCREATEIMAGEKHRPROC mk_image = (PFNEGLCREATEIMAGEKHRPROC)eglGetProcAddress("eglCreateImageKHR");
+    PFNEGLDESTROYIMAGEKHRPROC rm_image = (PFNEGLDESTROYIMAGEKHRPROC)eglGetProcAddress("eglDestroyImageKHR");
+    PFNEGLCREATESYNCKHRPROC mk_sync = (PFNEGLCREATESYNCKHRPROC)eglGetProcAddress("eglCreateSyncKHR");
+    PFNEGLDESTROYSYNCKHRPROC rm_sync = (PFNEGLDESTROYSYNCKHRPROC)eglGetProcAddress("eglDestroySyncKHR");
+    PFNEGLCLIENTWAITSYNCKHRPROC wait = (PFNEGLCLIENTWAITSYNCKHRPROC)eglGetProcAddress("eglClientWaitSyncKHR");
+    image_target_fn target_fn = (image_target_fn)eglGetProcAddress("glEGLImageTargetTexture2DOES");
+    bool have = ext && strstr(ext, "EGL_KHR_image_base") && strstr(ext, "EGL_KHR_gl_texture_2D_image") &&
+                strstr(ext, "EGL_KHR_fence_sync") && strstr(ext, "EGL_KHR_surfaceless_context") && mk_image &&
+                rm_image && mk_sync && rm_sync && wait && target_fn && gl_extension("GL_OES_EGL_image");
+    snprintf(what, sizeof what, "%s", d == EGL_NO_DISPLAY ? "not an EGL context (GLX?)"
+                                      : have          ? "EGLImages of GL textures, fences, GL_OES_EGL_image"
+                                                      : "an extension missing");
+    probe_line("3D: EGL images and fences", have, what, "none");
+    if (!have)
+        return;
+    /* Another context on this display, as r3d_gl's, a texture of it. */
+    EGLContext was = eglGetCurrentContext();
+    EGLSurface wd = eglGetCurrentSurface(EGL_DRAW), wr = eglGetCurrentSurface(EGL_READ);
+    EGLenum api = eglQueryAPI();
+    EGLConfig cfg = EGL_NO_CONFIG_KHR;
+    if (!strstr(ext, "EGL_KHR_no_config_context") && !strstr(ext, "EGL_MESA_configless_context")) {
+        EGLint n = 0;
+        static const EGLint want_cfg[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE };
+        eglChooseConfig(d, want_cfg, &cfg, 1, &n);
+    }
+    static const EGLint attrs[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
+                                    EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE };
+    eglBindAPI(EGL_OPENGL_API);
+    EGLContext other = eglCreateContext(d, cfg, EGL_NO_CONTEXT, attrs);
+    eglBindAPI(api);
+    uint32_t argb[N];
+    uint8_t rgba[N * 4];
+    for (int i = 0; i < N; i++) {
+        argb[i] = 0xFF000000u | (uint32_t)(i * 29 + 3) << 16 | (uint32_t)(i * 71 + 100) << 8 | (uint32_t)(255 - i * 13);
+        argb[i] = 0xFF000000u | (argb[i] & 0xFFFFFF);
+        rgba[i * 4] = (uint8_t)(argb[i] >> 16), rgba[i * 4 + 1] = (uint8_t)(argb[i] >> 8);
+        rgba[i * 4 + 2] = (uint8_t)argb[i], rgba[i * 4 + 3] = 255;
+    }
+    EGLImageKHR img = EGL_NO_IMAGE_KHR;
+    EGLSyncKHR fence = EGL_NO_SYNC_KHR;
+    EGLint err = EGL_SUCCESS;
+    if (other != EGL_NO_CONTEXT && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, other)) {
+        GLuint t;
+        glGenTextures(1, &t);
+        glBindTexture(GL_TEXTURE_2D, t);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, PRB_W, PRB_H, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, argb);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glFlush();
+        static const EGLint img_attrs[] = { EGL_GL_TEXTURE_LEVEL_KHR, 0, EGL_NONE };
+        img = mk_image(d, other, EGL_GL_TEXTURE_2D_KHR, (EGLClientBuffer)(uintptr_t)t, img_attrs);
+        if (img == EGL_NO_IMAGE_KHR)
+            err = eglGetError();
+        fence = mk_sync(d, EGL_SYNC_FENCE_KHR, NULL);
+        glFlush();
+    } else {
+        err = eglGetError();
+    }
+    eglMakeCurrent(d, wd, wr, was); /* the host's, as it was */
+    snprintf(what, sizeof what, "a context %s, its texture's image %s (EGL 0x%04x)",
+             other != EGL_NO_CONTEXT ? "made" : "not made", img != EGL_NO_IMAGE_KHR ? "made" : "not made", err);
+    probe_errors(errors, sizeof errors);
+    probe_line("3D: an EGLImage of an OpenGL 3.3 context's texture", img != EGL_NO_IMAGE_KHR, what, errors);
+    GLuint t = 0, mask_t = 0, layer_t = 0;
+    if (img != EGL_NO_IMAGE_KHR) {
+        if (fence != EGL_NO_SYNC_KHR)
+            wait(d, fence, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR, 1000000000);
+        glActiveTexture(GL_TEXTURE0);
+        glGenTextures(1, &t);
+        glBindTexture(GL_TEXTURE_2D, t);
+        target_fn(GL_TEXTURE_2D, img);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        probe_target(PRB_W, PRB_H);
+        probe_simple("3D: that texture taken here, texelFetch()", probe_program("3D image",
+                     "uniform sampler2D t;\nout vec4 frag;\n"
+                     "void main() { frag = texelFetch(t, ivec2(gl_FragCoord.xy), 0); }\n"), rgba, 0);
+        /* The layer's shader through a mask, at 32 and 16 bits. */
+        uint8_t m[N], want[N * 4], layer[N * 4];
+        for (int i = 0; i < N; i++)
+            m[i] = (uint8_t)((i % PRB_W + i / PRB_W) % 3 != 0);
+        mask_t = byte_texture(GL_RED, PRB_W, PRB_H, m);
+        for (int sixteen = 0; sixteen <= 1; sixteen++) {
+            for (int i = 0; i < N; i++)
+                for (int k = 0; k < 4; k++) {
+                    int c = rgba[i * 4 + k];
+                    if (sixteen && k < 3)
+                        c = (c >> 3) << 3 | (c >> 3) >> 2;
+                    want[i * 4 + k] = m[i] ? (uint8_t)c : 0;
+                }
+            if (!sixteen)
+                memcpy(layer, want, sizeof layer);
+            probe_target(PRB_W, PRB_H);
+            GLuint p = probe_program("3D layer", layer_source);
+            if (p) {
+                glUniform1i(glGetUniformLocation(p, "frame"), 0);
+                glUniform1i(glGetUniformLocation(p, "mask"), 1);
+                glUniform2f(glGetUniformLocation(p, "org"), 0, 0);
+                glUniform2f(glGetUniformLocation(p, "sorg"), 0, 0);
+                glUniform2f(glGetUniformLocation(p, "ssize"), PRB_W, PRB_H);
+                glUniform2f(glGetUniformLocation(p, "dsize"), PRB_W, PRB_H);
+                glUniform1f(glGetUniformLocation(p, "sixteen"), (float)sixteen);
+                glActiveTexture(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, mask_t);
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, t);
+            }
+            probe_simple(sixteen ? "3D: the layer's shader, masked, at 16 bits" : "3D: the layer's shader, masked, at 32 bits",
+                         p, want, 0);
+        }
+        /* Scaled as CopyBits scales (an AGL full screen keeping the
+         * screen's size): the frame's 5 x 3 from (2, 1) onto the whole
+         * 8 x 4, each pixel the frame's (2 + i * 5 / 8, 1 + j * 3 / 4). */
+        {
+            uint8_t scaled[N * 4];
+            for (int i = 0; i < N; i++) {
+                int x = i % PRB_W, y = i / PRB_W, from = (1 + y * 3 / PRB_H) * PRB_W + 2 + x * 5 / PRB_W;
+                for (int k = 0; k < 4; k++)
+                    scaled[i * 4 + k] = m[i] ? rgba[from * 4 + k] : 0;
+            }
+            probe_target(PRB_W, PRB_H);
+            GLuint p = probe_program("3D layer", layer_source);
+            if (p) {
+                glUniform1i(glGetUniformLocation(p, "frame"), 0);
+                glUniform1i(glGetUniformLocation(p, "mask"), 1);
+                glUniform2f(glGetUniformLocation(p, "org"), 0, 0);
+                glUniform2f(glGetUniformLocation(p, "sorg"), 2, 1);
+                glUniform2f(glGetUniformLocation(p, "ssize"), 5, 3);
+                glUniform2f(glGetUniformLocation(p, "dsize"), PRB_W, PRB_H);
+                glUniform1f(glGetUniformLocation(p, "sixteen"), 0);
+                glActiveTexture(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, mask_t);
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, t);
+            }
+            probe_simple("3D: the layer's shader, masked, a frame scaled", p, scaled, 0);
+        }
+        /* The screen shader taking the layer's pixels (at 32 bits). */
+        glActiveTexture(GL_TEXTURE0);
+        layer_t = byte_texture(GL_RGBA, PRB_W, PRB_H, layer);
+        for (int fl = 1; fl >= 0; fl--) {
+            char log[2048], name[64];
+            snprintf(name, sizeof name, "3D: the screen shader's %s form over the layer", fl ? "float" : "int");
+            struct screen_prog sp;
+            if (!build_screen(&sp, fl, log, sizeof log)) {
+                probe_errors(errors, sizeof errors);
+                probe_line(name, false, "didn't compile or link", errors);
+                continue;
+            }
+            for (int i = 0; i < N; i++) {
+                if (layer[i * 4 + 3])
+                    memcpy(want + i * 4, layer + i * 4, 4);
+                else
+                    probe_ref(scr, NULL, NULL, 32, false, 255, i % PRB_W, i / PRB_W, want + i * 4);
+            }
+            probe_target(PRB_W, PRB_H);
+            GLuint src = byte_texture(GL_RGBA, PRB_RB / 4, PRB_H, scr);
+            GLuint units[UNITS] = { src, clut_t, lut_t, one, one, one4, layer_t };
+            for (int i = UNITS - 1; i >= 0; i--) {
+                glActiveTexture(GL_TEXTURE0 + (GLenum)i);
+                glBindTexture(GL_TEXTURE_2D, units[i]);
+            }
+            const float f[6] = { 0, 0, PRB_W, PRB_H, PRB_W, PRB_H };
+            int iv[U_COUNT + 3] = { 0 };
+            iv[U_WIDTH] = PRB_W, iv[U_HEIGHT] = PRB_H, iv[U_DEPTH] = 32, iv[U_BRIGHTNESS] = 255, iv[U_PACKED] = 1;
+            iv[U_HAS3D] = 1;
+            iv[U_CLIP + 2] = PRB_W - 1, iv[U_CLIP + 3] = PRB_H - 1;
+            screen_uniforms(&sp, f, iv);
+            probe_draw(sp.id);
+            probe_check(name, want, 0);
+            glDeleteTextures(1, &src);
+            glDeleteProgram(sp.id);
+        }
+    }
+    GLuint left[3] = { t, mask_t, layer_t };
+    glDeleteTextures(3, left);
+    if (img != EGL_NO_IMAGE_KHR)
+        rm_image(d, img);
+    if (fence != EGL_NO_SYNC_KHR)
+        rm_sync(d, fence);
+    if (other != EGL_NO_CONTEXT)
+        eglDestroyContext(d, other);
+    glActiveTexture(GL_TEXTURE0);
 }
 
 /* With the context current: the ladder run, its lines on stderr. */
@@ -1863,11 +2534,12 @@ static void probe_run(void)
             probe_screen(fl, depths[i], false, 255, scr, clut, lut, clut_t, lut_t, one, one4);
         probe_screen(fl, 8, true, 200, scr, clut, lut, clut_t, lut_t, one, one4);
     }
+    probe_3d(scr, clut_t, lut_t, one, one4);
     GLuint left[4] = { clut_t, lut_t, one, one4 };
     glDeleteTextures(4, left);
 
     /* Left as found. */
-    for (int i = 5; i >= 0; i--) {
+    for (int i = UNITS - 1; i >= 0; i--) {
         glActiveTexture(GL_TEXTURE0 + (GLenum)i);
         glBindTexture(GL_TEXTURE_2D, 0);
     }
@@ -1910,6 +2582,8 @@ static bool offscreen(struct present_surface *s, int out_w, int out_h, uint8_t *
         return false;
     int32_t bands[MAX_BANDS * 2];
     bool all, scanned;
+    int y0, y1;
+    compose_3d(&y0, &y1);
     update_copy(bands, true, &all, &scanned);
     if (!copy_valid && !holding) {
         done_current();

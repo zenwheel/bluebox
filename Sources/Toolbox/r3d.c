@@ -216,6 +216,30 @@ bool r3d_end_late(r3d_frame *f)
     return true;
 }
 
+bool r3d_can_show(void) { return r3dh_can_show(); }
+
+int r3d_end_shown(r3d_frame *f, bool keep, const present_3d_place *p, const uint8_t *mask, int depth, int *ring)
+{
+    if (!host_frame(f))
+        return -1;
+    int r = r3dh_end_shown(f->slot, keep, p, mask, depth, ring);
+    if (r >= 0 && !keep)
+        f->begun = false;
+    return r;
+}
+
+void r3d_shown_hide(r3d_frame *f)
+{
+    if (f)
+        r3dh_shown_hide(f->slot);
+}
+
+void r3d_shown_read(r3d_frame *f, int ring, uint32_t *pixels)
+{
+    if (host_frame(f))
+        r3dh_shown_read(f->slot, ring, pixels);
+}
+
 const uint32_t *r3d_collect(r3d_frame *f) { return f && r3dh_frame_live(f->slot) ? r3dh_collect(f->slot) : NULL; }
 
 void r3d_read(r3d_frame *f, uint32_t *pixels, float *depth)

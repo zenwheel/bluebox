@@ -630,6 +630,19 @@ void bbgl_resize(bbgl_ctx *c, int width, int height)
     c->gpu_dirty = true;
 }
 
+int bbgl_end_shown(bbgl_ctx *c, const present_3d_place *p, const uint8_t *mask, int depth, int *ring)
+{
+    if (!c || !c->frame)
+        return -1;
+    bbgl_ctx *was = CTX;
+    CTX = c;
+    bbgl_flush_gpu();
+    int r = r3d_end_shown(c->frame, true, p, mask, depth, ring);
+    bbgl_free_temps();
+    CTX = was;
+    return r;
+}
+
 bool bbgl_flush_late(bbgl_ctx *c)
 {
     if (!c || !c->frame)

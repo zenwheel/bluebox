@@ -27,6 +27,7 @@ func threadCPUNanoseconds() -> UInt64 {
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)
     return UInt64(t.tv_sec) * 1_000_000_000 + UInt64(t.tv_nsec)
 }
+
 #else
 let linuxPresent = false
 func testSurface() -> (OpaquePointer?, AnyObject?) {
@@ -36,6 +37,46 @@ func testSurface() -> (OpaquePointer?, AnyObject?) {
 
 func threadCPUNanoseconds() -> UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
 #endif
+
+/// A 3D frame shown on the GPU without reading it back (present_*_3d_*,
+/// r3d_end_shown): `draw` ends a frame for the screen.  The screen's pixels
+/// (x, y, w, h) as the presenter draws them with the frame shown, the same
+/// once something wanted the frame in memory (late_frames_finish) as the
+/// CPU converts them, and whether the screen's memory was left as it was
+/// until then, and the pixels before the frame.  At a scale (the window's
+/// 1.5x or 2x) the presenter's two drawings are that many times the size,
+/// the CPU's stays 1x.  Nil where the presenter can't show frames so.
+func shownOnTheGPU(_ x: Int32, _ y: Int32, _ w: Int32, _ h: Int32, scale: Double = 1,
+                   draw: () -> Void) -> (gpu: [UInt8], cpu: [UInt8], after: [UInt8], before: [UInt8], untouched: Bool)? {
+    #if os(Linux)
+    guard present_force_path("gl") else { return nil }
+    #else
+    guard present_start() else { return nil }
+    #endif
+    present_3d_test(true)
+    defer { present_3d_test(false) }
+    #if os(Linux)
+    guard present_gl_3d_display() != nil else { return nil }
+    #else
+    guard present_metal_3d_device() != nil else { return nil }
+    #endif
+    let base = rd32(UInt32(LM_ScrnBase)), rb = qd_screen_row_bytes()
+    func rows() -> [UInt8] { Array(UnsafeBufferPointer(start: gptr(base + UInt32(y) * rb), count: Int(rb) * Int(h))) }
+    let before = rows()
+    var shown = [UInt8](repeating: 0, count: Int(w * h * 4))
+    machine_screen_rgba(x, y, w, h, &shown)
+    draw()
+    let untouched = rows() == before
+    let ow = Int32((Double(w) * scale).rounded()), oh = Int32((Double(h) * scale).rounded())
+    var gpu = [UInt8](repeating: 0, count: Int(ow * oh * 4))
+    guard present_offscreen(Double(x), Double(y), Double(w), Double(h), ow, oh, nil, false, &gpu) else { return nil }
+    late_frames_finish()
+    var cpu = [UInt8](repeating: 0, count: Int(w * h * 4))
+    machine_screen_rgba(x, y, w, h, &cpu)
+    var after = [UInt8](repeating: 0, count: Int(ow * oh * 4))
+    _ = present_offscreen(Double(x), Double(y), Double(w), Double(h), ow, oh, nil, false, &after)
+    return (gpu, cpu, after, shown, untouched)
+}
 
 extension BlueBox {
     /// The screen on the host's display (present.h): which rows changed,

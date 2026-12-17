@@ -446,6 +446,8 @@ static void present(rctx *x)
         if (present_late(x))
             return;
         r3d_end(x->frame, x->pixels);
+    } else {
+        q3_late_finish(x->frame); /* its last frame, if it waits, in x->pixels first */
     }
     if (x->devtype == kQADeviceMemory) {
         int fmt = device_format(x->mem_type);

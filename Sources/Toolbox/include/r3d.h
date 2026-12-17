@@ -14,6 +14,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "present.h"
+
 /* Whether this build has a host renderer (OpenGL's exports, AGL's
  * contexts and their hibernation are built on it; whether it works is
  * r3d_available's to say at run time). */
@@ -110,6 +112,24 @@ bool r3d_end_late(r3d_frame *f);
 /* The oldest frame r3d_end_late finished, waited for: its pixels (as
  * r3d_begin's), there until f ends two more frames late; NULL if none. */
 const uint32_t *r3d_collect(r3d_frame *f);
+/* Finish the frame without reading it back, for the screen: the GPU draws
+ * it and copies it into one of two buffers of the frame's own (*ring),
+ * which the screen's presenter shows from (the GPU's presenter: Metal on
+ * macOS, GTK's OpenGL on Linux) at place p, scaled as it says, where mask
+ * (p->w * p->h bytes, a byte a pixel of the screen's rectangle) is not 0,
+ * its colours as the screen's depth (16 or 32) keeps them.  keep: the
+ * frame goes on after (OpenGL's, as r3d_flush_late).  1: shown so; 0:
+ * ended but not shown (read it with r3d_shown_read); -1: nothing done,
+ * where frames can't be shown so (no presenter on the renderer's display
+ * or device). */
+int r3d_end_shown(r3d_frame *f, bool keep, const present_3d_place *p, const uint8_t *mask, int depth, int *ring);
+/* Whether frames can be shown so now. */
+bool r3d_can_show(void);
+/* Buffer ring of the frame (as r3d_end_shown left it) read back into
+ * pixels (as r3d_begin's), when the guest's memory wants the frame. */
+void r3d_shown_read(r3d_frame *f, int ring, uint32_t *pixels);
+/* The frame no longer shown so (its pixels in the guest's memory now). */
+void r3d_shown_hide(r3d_frame *f);
 /* Frames waiting to be shown (q3_pixels.c, lateframe.c): f's (NULL: all)
  * collected and shown now. */
 void q3_late_finish(r3d_frame *f);
@@ -261,5 +281,14 @@ void r3dh_texture_upload(int slot, int level, int x, int y, int z, int width, in
  * BLUEBOX_GL_NOFETCH=1 starts with the copy, and the tests switch. */
 bool r3dh_gl_fetch(void);
 void r3dh_gl_set_fetch(bool fetch);
+/* Frames shown on the GPU (r3d_end_shown; r3d_gl.c's and r3d_metal.m's,
+ * false elsewhere). */
+bool r3dh_can_show(void);
+/* The host's EGL display (GDK's, before the machine runs): drawn on it from
+ * the start, so a program's first frames can be shown so too. */
+void r3dh_use_display(void *egl);
+int r3dh_end_shown(int slot, bool keep, const present_3d_place *p, const uint8_t *mask, int depth, int *ring);
+void r3dh_shown_read(int slot, int ring, uint32_t *pixels);
+void r3dh_shown_hide(int slot);
 
 #endif

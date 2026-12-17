@@ -13,6 +13,7 @@
 
 #include "mem.h"
 #include "ppc_bridge.h"
+#include "present.h"
 
 /* A host context: its own framebuffer (a colour buffer and, when asked
  * for, a depth and stencil buffer) of the drawable's size. */
@@ -43,6 +44,14 @@ void hostgl_read_frame(hostgl_ctx *h, int x, int y, int width, int height, gaddr
  * False when it can't be done (no host context): read it now instead. */
 bool hostgl_read_late(hostgl_ctx *h, int x, int y, int width, int height);
 bool hostgl_collect_frame(hostgl_ctx *h, gaddr dst, uint32_t row_bytes);
+/* Shown on the GPU without reading it back (r3d_end_shown: at place p,
+ * scaled as it says, where mask is not 0): 1, or 0 if ended but
+ * not shown, -1 if it can't be (read it late instead).  Then, when the
+ * guest's memory wants it: buffer ring's rectangle read into guest memory
+ * as hostgl_read_frame does (dst 0: only read), and no longer shown. */
+int hostgl_show_late(hostgl_ctx *h, const present_3d_place *p, const uint8_t *mask, int depth, int *ring);
+bool hostgl_shown_frame(hostgl_ctx *h, int ring, int x, int y, int width, int height, gaddr dst, uint32_t row_bytes);
+void hostgl_shown_hide(hostgl_ctx *h);
 /* The frame of an aglSwapBuffers waiting to be shown (agl.c), shown now. */
 void agl_late_finish(void);
 void agl_late_reset(void); /* let go of, unshown */

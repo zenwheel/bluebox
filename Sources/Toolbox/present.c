@@ -204,6 +204,17 @@ void present_stats_published(void)
     present_stats_tick();
 }
 
+BB_HOST static _Atomic uint64_t st_3d_shown, st_3d_read, st_3d_ns;
+
+void present_stats_3d(int shown, int read, uint64_t ns)
+{
+    if (!present_stats_on())
+        return;
+    atomic_fetch_add(&st_3d_shown, (uint64_t)shown);
+    atomic_fetch_add(&st_3d_read, (uint64_t)read);
+    atomic_fetch_add(&st_3d_ns, ns);
+}
+
 void present_stats_tick(void)
 {
     if (!present_stats_on())
@@ -228,13 +239,23 @@ void present_stats_tick(void)
     uint64_t read_max = atomic_exchange(&st_read_max, 0);
     uint64_t looks = atomic_exchange(&st_looks, 0), gframes = atomic_exchange(&st_gframes, 0);
     uint64_t grows = atomic_exchange(&st_grows, 0), gheight = atomic_exchange(&st_gheight, 0);
-    char guest[160];
+    char guest[320];
     if (atomic_load(&guest_untracked))
         snprintf(guest, sizeof guest, "guest frames untracked");
     else
         snprintf(guest, sizeof guest, "guest %.1f frames/s of %.1f looks/s, %.0f rows/s written (%.1f%% of the screen a frame)",
                  (double)gframes / s, (double)looks / s, (double)grows / s,
                  gheight ? 100.0 * (double)grows / (double)gheight : 0.0);
+    /* 3D frames to the screen, when there were any: how many went without
+     * being read back, and what they cost the machine's thread. */
+    uint64_t d_shown = atomic_exchange(&st_3d_shown, 0), d_read = atomic_exchange(&st_3d_read, 0);
+    uint64_t d_ns = atomic_exchange(&st_3d_ns, 0);
+    if (d_shown + d_read) {
+        size_t at = strlen(guest);
+        snprintf(guest + at, sizeof guest - at, "; 3D %.1f frames/s, %llu shown on the GPU, %llu read back, "
+                 "%.3f ms of the machine's thread a frame", (double)(d_shown + d_read) / s, (unsigned long long)d_shown,
+                 (unsigned long long)d_read, (double)d_ns / (double)(d_shown + d_read) / 1e6);
+    }
     fprintf(stderr,
             "present: %s; main thread %.3f ms a frame over %llu; %.1f frames/s drawn, %llu rows (%.1f MB) copied; "
             "vsyncs %llu, full looks %llu, skipped %llu, unmarked rows found %llu; render %.3f ms avg %.3f max; "
