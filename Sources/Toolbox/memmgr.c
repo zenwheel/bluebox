@@ -2343,6 +2343,25 @@ static gaddr damage_after;
 #define HEAPCHECK_ALLOWANCE 50000000u
 BB_HOST static uint64_t blocks_walked;
 
+/* Whether mp could be where a master pointer of zone z lives: a long-
+ * aligned address within the zone's heap data.  Master pointers sit in the
+ * zone's own blocks, never in its 52-byte header, so mp below z_first can
+ * never be one.  When a relocatable block's recorded back-reference (b_loc)
+ * reaches such a place but the master pointer there no longer points back,
+ * a master pointer was smashed and the block's handle dangles: that is the
+ * damage to report.  When b_loc does not reach the heap data at all, it is
+ * the block's own 8-byte header that was overwritten, not a master pointer
+ * that was smashed: the Lisa Clascal p-code loader (Macintosh Migration
+ * Tools) reads a segment into masterPtr-8, borrowing a locked block's
+ * header as scratch, and restores the tag byte and the relative handle
+ * right after (the header-overwrite pattern noted at the top of this file).
+ * A heap check that samples the zone in that window must not cry damage;
+ * the restored header is checked whole at the next call. */
+static bool mp_in_heap(gaddr z, gaddr mp)
+{
+    return !(mp & 3) && mp >= z_first(z) && mp < z_lim(z);
+}
+
 bool mm_check_zone(gaddr z)
 {
     gaddr lim = z_lim(z);
@@ -2375,6 +2394,19 @@ bool mm_check_zone(gaddr z)
             bool stepped = (blk_state(z, b) & ST_LOCK) && mem_strip(v) > b + HDR && mem_strip(v) <= b + ps;
             if (v != b + HDR && !stepped && ((v & 0x00FFFFFFu) != b + HDR || b + HDR > 0x00FFFFFFu) &&
                 !mp_repointed(b, mp)) {
+                /* b_loc does not even reach a master pointer: the block's
+                 * own 8-byte header has been borrowed as scratch (the
+                 * masterPtr-8 trick) and will be restored before the next
+                 * call.  Its size word is scratch too, so the walk can go
+                 * no further this pass; the next call checks the zone
+                 * whole.  A smashed master pointer, with b_loc intact, lands
+                 * in the heap and is reported. */
+                if (!mp_in_heap(z, mp)) {
+                    LOGF(LOG_MEM, "mm: zone %08X: block %08X has a borrowed 8-byte header (its relative handle %08X is "
+                                  "no master pointer): a read into masterPtr-8, restored right after; not damage\n",
+                         z, b, mp);
+                    return true;
+                }
                 log_printf("mm: zone %08X: block %08X master pointer %08X does not point back (it holds %08X)\n", z, b,
                            mp, rd32(mp));
                 return false;

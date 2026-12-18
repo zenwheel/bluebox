@@ -290,6 +290,46 @@ extension BlueBox {
             tb_DisposeHandle(h)
         }
 
+        /// A relocatable block whose own 8-byte header is borrowed as a
+        /// scratch buffer during a read -- the masterPtr-8 trick the Lisa
+        /// Clascal p-code loader (Macintosh Migration Tools) uses: it locks
+        /// a handle, reads a segment into masterPtr-8 so the prefix lands on
+        /// the header, and restores the relative handle right after -- is
+        /// not damage.  The heap check, sampling the zone in that window,
+        /// sees the block's recorded back-reference overwritten (no longer
+        /// reaching a master pointer) while the real master pointer still
+        /// points at the block.  But a master pointer smashed to a wrong
+        /// value, the block's back-reference still reaching it, is damage.
+        @Test func zoneCheckAllowsABorrowedHeaderButNotASmashedMasterPointer() {
+            let h = tb_NewHandle(2000, false, false) // a block well into the zone
+            let b = rd32(h) - 12                      // its 12-byte (32-bit) header
+            let data = rd32(h)                        // the master pointer, pointing back
+            let size = rd32(b + 4), loc = rd32(b + 8)
+            tb_HLock(h)                               // the borrow locks the block
+            #expect(mm_check_zone(appZone))
+            // The read overwrites the header with a segment prefix: the
+            // block still reads relocatable (its use bits), but its size is
+            // scratch (a small even value clears the walk's size test) and
+            // its relative handle is scratch, now reaching the zone header,
+            // where no master pointer lives.
+            wr32(b + 4, 0x20)
+            wr32(b + 8, 0)
+            #expect(rd8(b) >> 6 == 2)                 // still a relocatable block
+            #expect(mm_check_zone(appZone))           // the borrowed header is not flagged
+            // Restored right after the read: the zone is whole again.
+            wr32(b + 4, size)
+            wr32(b + 8, loc)
+            #expect(mm_check_zone(appZone))
+            tb_HUnlock(h)
+            // A genuine smash: the master pointer holds a wrong value while
+            // the block's back-reference still reaches the master pointer.
+            wr32(h, 0x1234)                           // outside the heaps
+            #expect(!mm_check_zone(appZone))
+            wr32(h, data)
+            #expect(mm_check_zone(appZone))
+            tb_DisposeHandle(h)
+        }
+
         /// With every call checked, damage done between two calls is found
         /// on the way into the second, not laid on it.
         @Test func heapCheckLooksBeforeACallToo() {
