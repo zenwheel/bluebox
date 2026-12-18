@@ -440,6 +440,21 @@ struct ForkStoreTests {
         #expect(!rsrc_decompress(&res, res.count, &out, &outLen, &err, err.count))
     }
 
+    @Test func dcmp0EndMarkerBeforeDeclaredSizeIsRejected() {
+        // A dcmp 0 stream that reaches its end marker (0xFF) having produced
+        // fewer bytes than the header declares is damaged, not short-and-
+        // zero-padded: a sound 'CODE' 0 fills its jump table to exactly the
+        // declared size.  This is how the Resource Manager flags a bit-rotten
+        // System 7 compressed resource (a disk-image copy with bad sectors)
+        // rather than feed the program a half-built jump table.
+        var res = dcmp0Resource(decompressedSize: 100,
+                                body: cat([0x02], Array("ABCD".utf8), [0xFF]))
+        var out: UnsafeMutablePointer<UInt8>?
+        var outLen = 0
+        var err = [CChar](repeating: 0, count: 256)
+        #expect(!rsrc_decompress(&res, res.count, &out, &outLen, &err, err.count))
+    }
+
     @Test func adcLiteralsAndBackReferences() {
         // literal "abc"; two-byte code: copy 6 from distance 3; three-byte code:
         // copy 5 from distance 1 (overlapping run of the last byte).
