@@ -1702,10 +1702,42 @@ void tb_EmptyHandle(gaddr h)
     shared_end(shared);
 }
 
+/* Is master pointer mp one of zone z's free (disposed) ones? */
+static bool mp_free_listed(gaddr z, gaddr mp)
+{
+    mp = mem_strip(mp);
+    unsigned n = 0;
+    for (gaddr m = Zone_hFstFree(z); m && in_zone(z, m) && n++ < 1000000; m = mem_strip(rd32(m)))
+        if (mem_strip(m) == mp)
+            return true;
+    return false;
+}
+
 static void set_state_bits_in(gaddr h, uint8_t set, uint8_t clear)
 {
     int16_t err;
     gaddr b = handle_block(h, &err);
+    if (!b && g_mem_24bit && err == memWZErr && mp_ptr(mem_strip(h))) {
+        /* In 24-bit mode the lock, purge and resource flags live in the high
+         * byte of the master pointer, not in the block's header, so HLock,
+         * HUnlock and the rest only flip a bit there and succeed for any
+         * live handle, as the ROM did -- they never read the block.  A
+         * program may have overwritten the block's own header: the Mac XL
+         * Migration Tools (LisaCalc to SYLK, LisaWrite to MicroSoft Word)
+         * read a p-code segment in over a locked handle's block and then
+         * unlock it, which leaves the block unrecognisable but must still
+         * clear the lock bit (a stale memWZErr in D0 there sent the p-code
+         * loader's segment base below the heap).  A disposed handle whose
+         * master pointer is now a free-list link is left alone, flags and
+         * all, so the free list is not damaged (Pararena unlocks a handle it
+         * has disposed): only the flag calls on a handle that is not free. */
+        gaddr z = zone_of(mem_strip(h));
+        if (!z || !mp_free_listed(z, h)) {
+            h_set_state(h, 0, (uint8_t)((h_state(h, 0) | set) & ~clear));
+            set_mem_err(noErr);
+            return;
+        }
+    }
     if (!b) {
         set_mem_err(err);
         return;
