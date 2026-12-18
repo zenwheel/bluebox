@@ -1530,7 +1530,24 @@ static bool nudge(void)
         if (menuless)
             key('1', 0x12, 0);
         break;
-    case 1: key(0x0D, 0x24, 0); break;
+    case 1:
+        /* A bare Return into a game's screen (menuless), or any window
+         * that is no dismissable box; but at a modeless About box or
+         * notice left in front (RecCheck's About window, chosen from the
+         * Apple menu and still up as the walk moves on), a click, as a
+         * person would, which also makes the box's own controller the
+         * target.  A stray Return there can reach a program's default-
+         * button key handler running on the wrong, non-dialog target
+         * (RecCheck's dispatches Return to a dialog-only method its main
+         * document director has no slot for) and crash. */
+        if (!menuless && front && WindowRecord_visible(front) && a_box(front) && !(d && dialog_modal(d))) {
+            int cx, cy;
+            if (!put_away_button(front, dialog_in_front() == front, 0, text, sizeof text, &cx, &cy))
+                content_middle(front, &cx, &cy);
+            click(cx, cy);
+        } else
+            key(0x0D, 0x24, 0);
+        break;
     case 3:
         /* A program polling Button finds it down. */
         machine_screen_size(&w, &h);
