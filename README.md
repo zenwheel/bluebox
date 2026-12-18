@@ -2245,6 +2245,31 @@ cp "IPNetMonitor ƒ/OTModl\$Proxy" "IPNetMonitor ƒ/._OTModl\$Proxy" ~/Library/A
 bluebox run "IPNetMonitor ƒ/IPNetMonitor.PPC"
 ```
 
+#### Denying the network
+
+A classic program's MacTCP, Open Transport, Comm Toolbox and AFP calls
+reach real hosts through the Mac's own sockets, as above, and Blue Box has
+no switch to turn that off: a headless run is not cut off from the internet.
+When running a program you have not vetted — above all one found inside a
+disk image, whose name the path-based tooling cannot see until the image is
+opened — deny the network from outside the emulator instead. The Linux
+package already runs each program in a container with no network; on a host,
+`scripts/net-deny.sh` wraps a run so nothing it starts can reach off the
+machine (a macOS sandbox that denies all network access, or a Linux network
+namespace with no interfaces):
+
+```sh
+sh scripts/net-deny.sh bluebox run "Unknown Thing" --headless --census
+```
+
+To walk the applications inside a disk image this way, first produce a
+network-safe list of them: `~/VAM/handover/netprogs/vet-image.sh` enumerates
+an image's applications (`bluebox import` then `bluebox apps`) and drops any
+whose name, folder or fork marks it a network program, using the same
+heuristics and drop-list the path-based filter (`netprogs/netfilter.sh`)
+uses. Run only the apps it keeps, each under `net-deny.sh`, because a
+name-only verdict is a floor, not a guarantee.
+
 ### Apple events and AppleScript
 
 #### Scripting classic programs from macOS
