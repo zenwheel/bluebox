@@ -2301,6 +2301,7 @@ const hb_static hb_statics[] = {
     { "CPU68K/cpu68k_strict.c", "op_pmmu030.srp", 8, 0, 0xc95d3f855a783b82 },
     { "CPU68K/cpu68k_strict.c", "op_pmmu030.tc", 4, 0, 0x4984645b460455b1 },
     { "CPU68K/cpu68k_strict.c", "op_pmmu030.tt", 8, 0, 0xc95d3f855a783b82 },
+    { "CPU68K/m68k_jit.c", "g_selftest_escaped", 1, 0, 0xa6aba2e36699f918 },
     { "CPUPPC/ppc_vec.c", "ppc_altivec", 1, 0, 0xa6aba2e36699f918 },
     { "ForkStore/hfsbuild.c", "sort_compare", 8, 2, 0x4e6b49877cd40551 },
     { "Toolbox/aem.c", "coercion_room", 8, 0, 0x2c36dcdb10ee83fb },
@@ -4412,7 +4413,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 2146;
+const unsigned hb_nstatics = 2147;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {

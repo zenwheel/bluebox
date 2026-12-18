@@ -3112,7 +3112,8 @@ static uint32_t random_code(gen *g, uint32_t code_at, bool chained, int *n)
     return end;
 }
 
-static void selftest_watch(gaddr a, uint32_t len) { (void)a, (void)len; }
+static bool g_selftest_escaped;
+static void selftest_watch(gaddr a, uint32_t len) { (void)a, (void)len; g_selftest_escaped = true; }
 
 int cpu_jit_selftest(uint32_t seed, int blocks, uint32_t code_at, uint32_t scratch, char *why, int whylen)
 {
@@ -3180,6 +3181,15 @@ int cpu_jit_selftest_model(uint32_t seed, int blocks, uint32_t code_at, uint32_t
             code[k] = rd16(base + 2 * k);
         g_watch_lo = scratch + 0x40000 + (rnd(&s) % 4) * 0x1000;
         g_watch_len = rnd(&s) % 2 ? 0x1000 : 0;
+        /* Among the stores an address register loaded from the rewritten code
+         * can point outside the area, and a read or write there touches
+         * memory the harness neither seeds nor restores between the runs, so
+         * they diverge for no fault of the translator (An may hold any value,
+         * M68000PRM 2).  Watch all but the area, and leave such a case out. */
+        if (base != code_at) {
+            g_watch_lo = scratch + AREA;
+            g_watch_len = 0u - (uint32_t)AREA;
+        }
         uint64_t count = chained ? 50 + rnd(&s) % 250 : (uint64_t)n;
 
         cpu68k start;
@@ -3225,6 +3235,7 @@ int cpu_jit_selftest_model(uint32_t seed, int blocks, uint32_t code_at, uint32_t
         gput(scratch, before, AREA);
         for (uint32_t k = 0; k < CODE_KEPT / 2; k++)
             wr16(base + 2 * k, code[k]);
+        g_selftest_escaped = false;
         cpu68k ci = start;
         cpu_icache_flush(&ci, 0, 0); /* (the one cache, the runs' in turn) */
         cpu_jit_enabled = false;
@@ -3246,9 +3257,11 @@ int cpu_jit_selftest_model(uint32_t seed, int blocks, uint32_t code_at, uint32_t
         lookahead = was_lookahead;
 
         uint16_t sr_mask = chained ? 0xFFF0 : 0xFFFF;
-        /* Code written over may run off into memory outside the area,
-         * which isn't the same from run to run: not compared. */
-        if (base != code_at && ci.pc - scratch >= AREA)
+        /* Code written over may run off into memory outside the area, or
+         * touch it through a stray pointer (the store watch above saw the
+         * write): what is there isn't the same from run to run, so leave
+         * the case out rather than compare it. */
+        if (base != code_at && (ci.pc - scratch >= AREA || g_selftest_escaped))
             continue;
         const char *what = NULL;
         int which = -1;
