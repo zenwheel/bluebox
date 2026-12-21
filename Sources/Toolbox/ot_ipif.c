@@ -273,6 +273,11 @@ void ot_ipif_plumb(int stream, int port, const char *device, uint32_t mtu, const
     size_t l = strlen(device);
     bool unit = l && device[l - 1] >= '0' && device[l - 1] <= '9';
     snprintf(base, sizeof base, "%.33s%s", device, unit ? "" : "0");
+    /* A provider plumbed with no device name (a style-2 stream with no PPA
+     * selected) would leave the base an empty unit ("0", then "0:1"); give it
+     * a proper name instead. */
+    if (!device[0])
+        snprintf(base, sizeof base, "if0");
     own_if *o = &owns[slot];
     memset(o, 0, sizeof *o);
     snprintf(o->f.name, sizeof o->f.name, "%s", base);

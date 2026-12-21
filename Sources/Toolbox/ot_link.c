@@ -81,11 +81,13 @@ enum {
 };
 enum {
     DL_BADSAP = 0x00, DL_BADADDR = 0x01, DL_OUTSTATE = 0x03, DL_SYSERR = 0x04, DL_UNSUPPORTED = 0x07,
-    DL_BADPRIM = 0x09, DL_BOUND = 0x0D, DL_NOTSUPPORTED = 0x12, DL_TOOMANY = 0x13, DL_NOTENAB = 0x14,
-    DL_BADDATA = 0x06, DL_UNDELIVERABLE = 0x11,
+    DL_BADPPA = 0x08, DL_BADPRIM = 0x09, DL_BOUND = 0x0D, DL_NOTSUPPORTED = 0x12, DL_TOOMANY = 0x13,
+    DL_NOTENAB = 0x14, DL_BADDATA = 0x06, DL_UNDELIVERABLE = 0x11,
 };
-enum { DL_UNBOUND = 0x00, DL_IDLE = 0x03 };
-enum { DL_ETHER = 0x04, DL_CLDLS = 0x02, DL_STYLE1 = 0x0500, DL_VERSION_2 = 0x02, DL_AUTO_XID = 1, DL_AUTO_TEST = 2 };
+enum { DL_UNBOUND = 0x00, DL_IDLE = 0x03, DL_UNATTACHED = 0x04 };
+enum { DL_ETHER = 0x04, DL_CLDLS = 0x02, DL_STYLE1 = 0x0500, DL_STYLE2 = 0x0501, DL_VERSION_2 = 0x02, DL_AUTO_XID = 1, DL_AUTO_TEST = 2 };
+/* The loopback is a style-2 provider: its one point of attachment is PPA 0. */
+enum { LOOP_PPA = 0 };
 enum { DL_FACT_PHYS_ADDR = 1, DL_CURR_PHYS_ADDR = 2 };
 enum { DL_PEER_BIND = 1, DL_HIERARCHICAL_BIND = 2 };
 enum { DL_PROMISC_PHYS = 1, DL_PROMISC_SAP = 2, DL_PROMISC_MULTI = 3 };
@@ -957,7 +959,9 @@ static void info_ack(int s, const lnk *l)
     be32put(a + 24, l->state);                     /* dl_current_state */
     be32put(a + 28, (uint32_t)-2);                 /* dl_sap_length: after the address */
     be32put(a + 32, DL_CLDLS);                     /* dl_service_mode */
-    be32put(a + 52, DL_STYLE1);                    /* dl_provider_style */
+    /* The loopback is a style-2 provider (DL_ATTACH_REQ selects its PPA);
+     * the host's adapters are style-1 (attached when the device is opened). */
+    be32put(a + 52, l->port == LOOP_PORT ? DL_STYLE2 : DL_STYLE1); /* dl_provider_style */
     be32put(a + 56, 76);                           /* dl_addr_offset */
     be32put(a + 60, DL_VERSION_2);                 /* dl_version */
     be32put(a + 64, 6);                            /* dl_brdcst_addr_length */
@@ -1299,7 +1303,36 @@ void ot_link_put(int s, const uint8_t *ctl, int32_t clen, const uint8_t *data, i
     }
     case DL_GET_STATISTICS_REQ: statistics(s, l); break;
     case DL_ATTACH_REQ:
-    case DL_DETACH_REQ: error_ack(s, prim, DL_OUTSTATE, 0); break; /* style 1: attached when opened */
+        /* Style 2 (the loopback): attach an unattached stream to a PPA.  The
+         * host's adapters are style 1 (attached when opened), so they have no
+         * unattached state to attach from. */
+        if (l->port != LOOP_PORT || l->state != DL_UNATTACHED) {
+            error_ack(s, prim, DL_OUTSTATE, 0);
+            break;
+        }
+        if ((clen >= 8 ? be32get(ctl + 4) : 0) != LOOP_PPA) { /* the loopback has one PPA */
+            error_ack(s, prim, DL_BADPPA, 0);
+            break;
+        }
+        l->state = DL_UNBOUND;
+        ok_ack(s, prim);
+        break;
+    case DL_DETACH_REQ:
+        /* Style 2: detach an attached, unbound stream back to unattached, so
+         * it can attach to a PPA again.  A bound stream must unbind first, and
+         * style-1 providers have no unattached state. */
+        if (l->port != LOOP_PORT || l->state != DL_UNBOUND) {
+            error_ack(s, prim, DL_OUTSTATE, 0);
+            break;
+        }
+        l->sap = 0;
+        l->nsubs = 0;
+        l->nmulti = 0;
+        l->promisc = 0;
+        l->raw = l->fastpath = false;
+        l->state = DL_UNATTACHED;
+        ok_ack(s, prim);
+        break;
     case DL_UDQOS_REQ: error_ack(s, prim, DL_NOTSUPPORTED, 0); break;
     default: error_ack(s, prim, prim <= DL_GET_STATISTICS_ACK ? DL_NOTSUPPORTED : DL_BADPRIM, 0); break;
     }
@@ -1419,6 +1452,11 @@ void ot_link_ip_module(int s, bool arp, bool pushed)
         l->arpm = true;
     else
         l->ipm = true;
+    /* A style-2 loopback stream plumbed with no PPA selected (unattached):
+     * attach it to the loopback's PPA, so it binds and is named for its
+     * device ("loop0") rather than left unattached. */
+    if (l->port == LOOP_PORT && l->state == DL_UNATTACHED)
+        l->state = DL_UNBOUND;
     if (l->state == DL_UNBOUND) {
         uint8_t bind[24];
         memset(bind, 0, sizeof bind);

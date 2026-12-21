@@ -300,7 +300,7 @@ extension BlueBox {
         @Test func theLoopbackDeviceHearsItself() {
             setUp()
             let a = open("loop"), b = open("loop")
-            send(a, long(0)) // DL_INFO_REQ: an Ethernet, style 1
+            send(a, long(0)) // DL_INFO_REQ: an Ethernet, style 2 (the loopback)
             let info = receive(a).ctl ?? []
             #expect(info.count >= 90 && info[3] == 0x03 && info[19] == 0x04)
             let station = bind(a, 0x88B5)
@@ -829,6 +829,77 @@ extension BlueBox {
                 #expect(prims.contains(101) && prims.contains(102) && prims.contains(123) && prims.contains(109))
             }
             ot("OTStreamClose", watcher)
+        }
+
+        /// DLPI style 2 on the loopback device: the attach/detach state machine.
+        @Test func aStyle2AttachOnTheLoopback() {
+            setUp()
+            // The loopback reports itself a style-2 provider (dl_provider_style
+            // at 52), attached to its PPA when opened (dl_current_state at 24).
+            let a = open("loop")
+            func info(_ s: UInt32) -> [UInt8] { send(s, long(0)); return receive(s).ctl ?? [] }
+            let i0 = info(a)
+            #expect(i0.count >= 90 && i0[3] == 0x03) // DL_INFO_ACK
+            #expect(be(i0, 52) == 0x0501) // DL_STYLE2
+            #expect(be(i0, 24) == 0x00) // DL_UNBOUND (attached)
+            /// A DLPI request and the error ack it draws (prim at 7, errno at 11).
+            func errAck(_ s: UInt32, _ ctl: [UInt8]) -> (prim: UInt8, errno: UInt8)? {
+                send(s, ctl)
+                let r = receive(s).ctl ?? []
+                return r.count == 16 && r[3] == 0x05 ? (r[7], r[11]) : nil
+            }
+            func okAck(_ s: UInt32, _ ctl: [UInt8]) -> Bool {
+                send(s, ctl)
+                let r = receive(s).ctl ?? []
+                return r.count == 8 && r[3] == 0x06
+            }
+            // Attaching while already attached is out of state.
+            #expect(errAck(a, long(0x0B) + long(0)).map { ($0.prim, $0.errno) } ?? (0, 0) == (0x0B, 0x03))
+            // Detach to unattached; info now shows the unattached state, still style 2.
+            #expect(okAck(a, long(0x0C)))
+            let i1 = info(a)
+            #expect(be(i1, 52) == 0x0501 && be(i1, 24) == 0x04) // DL_STYLE2, DL_UNATTACHED
+            // Binding while unattached is out of state.
+            send(a, long(0x01) + long(0x88B5) + long(0) + long(2) + long(0) + long(0))
+            let bad = receive(a).ctl ?? []
+            #expect(bad.count == 16 && bad[3] == 0x05 && bad[7] == 0x01 && bad[11] == 0x03)
+            // Detaching again while unattached is out of state.
+            #expect(errAck(a, long(0x0C)).map { ($0.prim, $0.errno) } ?? (0, 0) == (0x0C, 0x03))
+            // The loopback has one PPA (0); another is a bad PPA.
+            #expect(errAck(a, long(0x0B) + long(1)).map { ($0.prim, $0.errno) } ?? (0, 0) == (0x0B, 0x08))
+            // Attach to PPA 0: back to unbound, and binding works again.
+            #expect(okAck(a, long(0x0B) + long(0)))
+            #expect(be(info(a), 24) == 0x00)
+            #expect(bind(a, 0x88B5).count == 6)
+            // A host adapter (opened by its base, no PPA) is style 1 and has no
+            // unattached state to attach to or detach from.
+            let e = open("enet")
+            #expect(be(info(e), 52) == 0x0500) // DL_STYLE1
+            #expect(errAck(e, long(0x0B) + long(0)).map { ($0.prim, $0.errno) } ?? (0, 0) == (0x0B, 0x03))
+            #expect(errAck(e, long(0x0C)).map { ($0.prim, $0.errno) } ?? (0, 0) == (0x0C, 0x03))
+            for s in [a, e] { ot("OTStreamClose", s) }
+        }
+
+        /// An interface plumbed on a loopback stream with no PPA selected
+        /// (detached): it still takes a proper base name ("loop0"), not an
+        /// empty one ("0", "0:1").
+        @Test func anInterfacePlumbedWithNoPPASelected() {
+            setUp()
+            let ip = open("ip")
+            let link = open("loop")
+            send(link, long(0x0C)) // DL_DETACH_REQ: now unattached, no PPA/row selected
+            #expect((receive(link).ctl ?? []).dropFirst(3).first == 0x06) // DL_OK_ACK
+            #expect(ot("OTStreamIoctl", link, I_PUSH, cstr("ipm")) == 0)
+            #expect(names(ip).contains("loop0"))
+            #expect(!names(ip).contains("0") && !names(ip).contains("0:1"))
+            // It is a working interface: address, mask and flags take and report.
+            let me = addr("10.9.8.7")
+            #expect(strioctl(ip, SIOCSIFNETMASK, ifreq("loop0", addr: 0xFFFF_FF00)).0 == 0)
+            #expect(strioctl(ip, SIOCSIFADDR, ifreq("loop0", addr: me)).0 == 0)
+            #expect(strioctl(ip, SIOCSIFFLAGS, ifreq("loop0", short: IFF_UP | IFF_BROADCAST)).0 == 0)
+            #expect(flags(ip, "loop0").map { $0 & (IFF_UP | IFF_RUNNING) } == IFF_UP | IFF_RUNNING)
+            #expect(report(ip, "ip_ipif_status").contains("10.9.8.7"))
+            for s in [link, ip] { ot("OTStreamClose", s) }
         }
     }
 }

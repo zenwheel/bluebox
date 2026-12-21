@@ -2185,6 +2185,9 @@ each copy answers pings and ARP for its address on it. Set
 their own. A loopback Ethernet, the device "loop", hears only itself:
 every frame a stream sends on it comes back to the streams on it, the
 sender's too, which is handy for trying out a program that speaks DLPI.
+The loopback is a DLPI style-2 provider: it is attached to its point of
+attachment (PPA 0) when opened, and a program can detach it
+(DL_DETACH_REQ) and attach it again (DL_ATTACH_REQ) the style-2 way.
 
 Programs that configure IP's interfaces (IPNetRouter's Interfaces and
 Routes windows) work on the copy's own view of the network: an address,
@@ -2196,7 +2199,9 @@ routing table are never changed. In IPNetRouter, select the port's row in
 the Interfaces window, click the arrows to make a new interface name
 ("enet0:1", or any number the arrows give), type the address and mask and
 click Add (1.5c9 and 1.5.4 both). Its ARP window shows each interface with
-the station address the copy answers with on the simulated Ethernet.
+the station address the copy answers with on the simulated Ethernet. An
+interface plumbed with no port row selected still takes a proper name
+("loop0"), not an empty one.
 
 With IP forwarding on (IPNetRouter turns it on), the copy routes
 datagrams between its interfaces on the simulated Ethernet, and
