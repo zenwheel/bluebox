@@ -1899,6 +1899,19 @@ func runCommand(_ args: [String], resume: String? = nil) {
         machine_set_screen(p.0, p.1)
     }
     #endif
+    #if os(Linux)
+    // Rootless on a display, with no size set above: the Mac screen covers
+    // the first monitor's work area (as macOS's covers its main screen's
+    // visible area), so the program's windows are placed with that monitor's
+    // geometry rather than a fixed 1024x768 that ignores the display.
+    let screenAlreadySet = (resumeRecord?.screen?.count == 2) || requiredSize != nil
+        || (periodScreenSize != nil && !screenGiven)
+    if !screenAlreadySet && gtkWindowed && !screenWindow && !background
+        && saved.display != "screen" && saved.display != "whole" {
+        let (w, h) = gtkRootlessMacScreenSize(scale: scaleOption ?? saved.scale ?? 1)
+        machine_set_screen(w, h)
+    }
+    #endif
     machine_set_appearance(appearance)
     #if canImport(AppKit)
     // Headless, macOS's controls drawn as in a window (for tests and

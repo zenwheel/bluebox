@@ -26,6 +26,24 @@ func gtkMonitors() -> [(x: Int, y: Int, w: Int, h: Int)] {
     return (0..<n).map { (Int(r[$0 * 4]), Int(r[$0 * 4 + 1]), Int(r[$0 * 4 + 2]), Int(r[$0 * 4 + 3])) }
 }
 
+/// The Mac screen the host display's first monitor calls for in rootless
+/// mode, at the Blue Box scale: the monitor's work area (GDK logical
+/// pixels, from gtkhost_display_size) divided by the scale, plus the classic
+/// menu bar's rows on top (never shown, as macOS's are), made a Mac's shape
+/// (machine_fit_screen) and never smaller than the smallest Mac screen.  So
+/// a window is placed with the first monitor's geometry rather than a fixed
+/// size, as macOS's rootless screen covers its main screen's visible area.
+/// 1024x768 when there is no display (headless, CI): nothing changes there.
+func gtkRootlessMacScreenSize(scale: Double) -> (Int32, Int32) {
+    var dw: Int32 = 0, dh: Int32 = 0
+    guard gtkhost_display_size(&dw, &dh), dw > 0, dh > 0 else { return (1024, 768) }
+    let s = scale < 1 ? 1 : scale
+    var w = Int32((Double(dw) / s).rounded(.down))
+    var h = Int32((Double(dh) / s).rounded(.down)) + machine_menu_bar_height()
+    machine_fit_screen(&w, &h)
+    return (max(w, 512), max(h, 342))
+}
+
 /// bluebox screensaver --fullscreen's monitors: the Mac screen's parts
 /// (left, top, right, bottom), each shown on the host's monitor in turn
 /// (none: the whole screen on the first).

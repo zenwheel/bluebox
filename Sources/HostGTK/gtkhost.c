@@ -3629,8 +3629,19 @@ bool gtkhost_display_size(int *width, int *height)
     if (!monitors || g_list_model_get_n_items(monitors) == 0)
         return false;
     GdkMonitor *m = g_list_model_get_item(monitors, 0);
+    /* The first monitor's work area (less panels and docks), as macOS takes
+     * its main screen's visibleFrame and mac_to_host centres on: the
+     * rootless Mac screen is this, so a window is placed with this monitor's
+     * geometry and never falls onto a second monitor.  Only X11 gives the
+     * work area; Wayland has the whole monitor. */
     GdkRectangle r;
     gdk_monitor_get_geometry(m, &r);
+#ifdef GDK_WINDOWING_X11
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    if (GDK_IS_X11_MONITOR(m))
+        gdk_x11_monitor_get_workarea(m, &r);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+#endif
     g_object_unref(m);
     *width = r.width;
     *height = r.height;

@@ -188,7 +188,11 @@ background (a grey dialog's or tab pane's grey shows round them); `--appearance 
 `platinum` (or `bluebox set <app> appearance bw`) keeps the classic frames
 and controls instead. A window with a grow box is resized from the desktop
 too (its edges, a tiling window manager, the keyboard): the program is asked to grow
-it as its grow box would, within its own limits. On X11 the windows open where the program
+it as its grow box would, within its own limits. The Mac screen covers the
+first monitor's work area (its usable part, less panels and docks), as
+macOS's covers its main screen's, so a program's windows open with that
+monitor's geometry rather than a fixed size and stay off a second monitor.
+On X11 the windows open where the program
 puts them (the Mac screen centred on the first monitor) and a window moved
 on the desktop, by its header bar, its own title bar or the window
 manager, is moved as far for the program (as its own drag would), and one
