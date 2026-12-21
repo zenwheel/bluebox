@@ -221,6 +221,47 @@ struct ForkStoreTests {
         #expect(mac_file_type(&f) == fourCC("APPL"))
     }
 
+    @Test func macBinaryEncodeRoundTrips() {
+        // A classic file (name, both forks, type/creator, flags and dates)
+        // encoded as MacBinary III parses back to the same, as the drag-out
+        // on Linux writes it (gtkbrowser.c).
+        var data: [UInt8] = [10, 20, 30, 40, 50]
+        var rsrc: [UInt8] = buildFork([TestResource(type: "STR ", id: 1, data: [0x41, 0x42])])
+        var out: [UInt8] = []
+        data.withUnsafeMutableBufferPointer { d in
+            rsrc.withUnsafeMutableBufferPointer { r in
+                var mf = mac_file()
+                mf.data = d.baseAddress
+                mf.data_len = d.count
+                mf.rsrc = r.baseAddress
+                mf.rsrc_len = r.count
+                mf.has_finder_info = true
+                withUnsafeMutableBytes(of: &mf.name) { $0.copyBytes(from: Array("Report".utf8)) }
+                withUnsafeMutableBytes(of: &mf.finder_info) { raw in
+                    for (i, b) in cat(be32(fourCC("TEXT")), be32(fourCC("ttxt"))).enumerated() { raw[i] = b }
+                }
+                mf.create_date = 0x1234_5678
+                mf.modify_date = 0x1234_9ABC
+                var len = 0
+                guard let buf = macbinary_encode(&mf, &len) else { return }
+                out = Array(UnsafeBufferPointer(start: buf, count: len))
+                bb_host_free(buf)
+            }
+        }
+        #expect(!out.isEmpty)
+        #expect(macbinary_detect(&out, out.count))
+        var f = mac_file()
+        var err = [CChar](repeating: 0, count: 256)
+        #expect(macbinary_parse(&out, out.count, &f, &err, err.count))
+        defer { mac_file_free(&f) }
+        #expect(Array(UnsafeBufferPointer(start: f.data, count: f.data_len)) == data)
+        #expect(Array(UnsafeBufferPointer(start: f.rsrc, count: f.rsrc_len)) == rsrc)
+        #expect(mac_file_type(&f) == fourCC("TEXT"))
+        #expect(mac_file_creator(&f) == fourCC("ttxt"))
+        #expect(f.create_date == 0x1234_5678 && f.modify_date == 0x1234_9ABC)
+        #expect(withUnsafeBytes(of: f.name) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) } == "Report")
+    }
+
     @Test func resourceForkParse() throws {
         var fork = buildFork([
             TestResource(type: "STR ", id: 1, name: "one", attrs: 0x20, data: [1, 0x41]),

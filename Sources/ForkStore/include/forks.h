@@ -44,6 +44,13 @@ static inline uint32_t mac_file_creator(const mac_file *f)
 bool macbinary_detect(const uint8_t *buf, size_t len);
 /* Parse a whole MacBinary file. Returns false with err set on failure. */
 bool macbinary_parse(const uint8_t *buf, size_t len, mac_file *out, char *err, size_t errlen);
+/* A classic file (its forks and Finder info) as MacBinary III, the inverse
+ * of macbinary_parse; f->name is the Mac name.  bb_malloc'd, caller frees. */
+uint8_t *macbinary_encode(const mac_file *f, size_t *len_out);
+/* Read a classic file (data fork + "._" sidecar, or its own forks) and
+ * write it whole as one MacBinary III file at out.  False (err set) if it
+ * has no classic side or could not be read or written. */
+bool macbinary_write(const char *src, const char *out, char *err, size_t errlen);
 
 /* ---- AppleDouble ----
  * A file "foo" stores its data fork in "foo" and everything else (resource

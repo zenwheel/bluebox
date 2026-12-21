@@ -17,8 +17,10 @@
 
 #include "gtkbrowser.h"
 #include "gtkweb.h"
+#include "forks.h"
 
 #include <gtk/gtk.h>
+#include <glib/gstdio.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/x11/gdkx.h>
 #endif
@@ -168,6 +170,10 @@ static struct {
     GHashTable *icons;   /* path -> bb_icon */
     pane *drag_pane;     /* the pane whose icon view a drag began in, */
     char *drag_folder;   /* showing this folder */
+    char *drag_paths;    /* the dragged items' own paths (a drop in our own
+                          * browser moves these, not the MacBinary copies) */
+    char *drag_tmp;      /* a temp folder holding the drag's MacBinary files,
+                          * kept until the next drag so a drop can read them */
     GtkWidget *preview, *preview_box;
     int preview_pane;
     int next_id;
@@ -494,25 +500,71 @@ static void on_background_menu(GtkGestureClick *g, int n, double x, double y, gp
     emit(BBB_MENU, p->id, NULL, c->column, "");
 }
 
-/* What a drag of these items carries: each file, and its sidecar with it
- * (Blue Box's form of a classic file goes whole to the file manager). */
+/* The folder holding a drag's MacBinary files, emptied and removed; kept
+ * until the next drag so a drop just finished can still read from it. */
+static void clear_drag_tmp(void)
+{
+    if (!br.drag_tmp)
+        return;
+    GDir *d = g_dir_open(br.drag_tmp, 0, NULL);
+    if (d) {
+        const char *name;
+        while ((name = g_dir_read_name(d))) {
+            char *p = g_build_filename(br.drag_tmp, name, NULL);
+            g_unlink(p);
+            g_free(p);
+        }
+        g_dir_close(d);
+    }
+    g_rmdir(br.drag_tmp);
+    g_free(br.drag_tmp);
+    br.drag_tmp = NULL;
+}
+
+/* What a drag of these items carries, for a drop outside Blue Box (a drop
+ * in our own browser moves the originals instead: br.drag_paths): a classic
+ * file goes as one MacBinary file, so the host sees a single file rather
+ * than a data fork and a "._" resource file; a host file or folder goes as
+ * itself (a folder with any sidecar beside it).  A drop in the file manager
+ * reads the MacBinary files from a temp folder kept for the drag. */
 static GdkContentProvider *files_content(const char *paths)
 {
+    clear_drag_tmp();
+    br.drag_tmp = g_dir_make_tmp("bluebox-drag-XXXXXX", NULL); /* NULL if it fails */
     GSList *files = NULL;
     GString *text = g_string_new(NULL);
     char **lines = g_strsplit(paths, "\n", -1);
     for (char **l = lines; *l; l++) {
         if (!**l)
             continue;
-        files = g_slist_append(files, g_file_new_for_path(*l));
-        g_string_append_printf(text, "%s%s", text->len ? "\n" : "", *l);
-        char *dir = g_path_get_dirname(*l), *base = g_path_get_basename(*l);
-        char *side = g_strdup_printf("%s/._%s", dir, base);
+        char *base = g_path_get_basename(*l);
         struct stat st;
-        if (lstat(side, &st) == 0)
-            files = g_slist_append(files, g_file_new_for_path(side));
-        g_free(side);
-        g_free(dir);
+        bool is_dir = stat(*l, &st) == 0 && S_ISDIR(st.st_mode);
+        char *bin = NULL;
+        if (!is_dir && br.drag_tmp) {
+            char *name = g_strconcat(base, ".bin", NULL);
+            char *out = g_build_filename(br.drag_tmp, name, NULL);
+            char err[256];
+            if (macbinary_write(*l, out, err, sizeof err))
+                bin = out;
+            else
+                g_free(out);
+            g_free(name);
+        }
+        if (bin) {
+            files = g_slist_append(files, g_file_new_for_path(bin));
+            g_string_append_printf(text, "%s%s", text->len ? "\n" : "", bin);
+            g_free(bin);
+        } else {
+            files = g_slist_append(files, g_file_new_for_path(*l));
+            g_string_append_printf(text, "%s%s", text->len ? "\n" : "", *l);
+            char *dir = g_path_get_dirname(*l);
+            char *side = g_strdup_printf("%s/._%s", dir, base);
+            if (lstat(side, &st) == 0)
+                files = g_slist_append(files, g_file_new_for_path(side));
+            g_free(side);
+            g_free(dir);
+        }
         g_free(base);
     }
     g_strfreev(lines);
@@ -544,6 +596,10 @@ static GdkContentProvider *on_drag_prepare(GtkDragSource *src, double x, double 
     if (pos != GTK_INVALID_LIST_POSITION && !gtk_selection_model_is_selected(sel, pos))
         gtk_selection_model_select_item(sel, pos, true);
     char *paths = sel ? selected_paths(sel) : g_strdup_printf("%s\n", it->path);
+    /* A drop back in our own browser moves these originals, not the
+     * MacBinary copies the content offers an outside drop (drop_paths). */
+    g_free(br.drag_paths);
+    br.drag_paths = g_strdup(paths);
     GdkContentProvider *content = files_content(paths);
     g_free(paths);
     /* From the icon view: dropped back on its background, the icons move. */
@@ -565,6 +621,10 @@ static GdkContentProvider *on_drag_prepare(GtkDragSource *src, double x, double 
 static void on_drag_end(GtkDragSource *src, GdkDrag *drag, gboolean delete_data, gpointer data)
 {
     br.drag_pane = NULL;
+    g_free(br.drag_paths);
+    br.drag_paths = NULL;
+    /* br.drag_tmp is left for the next drag: a file manager that copies the
+     * dropped MacBinary file after the drag ends can still read it. */
 }
 
 static char *file_list_paths(const GValue *value)
@@ -581,6 +641,17 @@ static char *file_list_paths(const GValue *value)
         g_slist_free(files);
     }
     return g_string_free(s, false);
+}
+
+/* The paths a drop carries.  Our own browser's drag offers MacBinary copies
+ * to the file list (for drops outside Blue Box), but a drop back in the
+ * browser moves the originals: gdk_drop_get_drag is set only for a drag in
+ * this process, which is always the browser's, so br.drag_paths holds them. */
+static char *drop_paths(GdkDrop *drop, const GValue *value)
+{
+    if (drop && gdk_drop_get_drag(drop) && br.drag_paths)
+        return g_strdup(br.drag_paths);
+    return file_list_paths(value);
 }
 
 /* The folder a drop target puts things in: its cell's folder, else the
@@ -650,7 +721,7 @@ static GdkDragAction on_drop_motion(GtkDropTarget *t, double x, double y, gpoint
     const char *folder = drop_folder(t, p);
     if (!value || !drop || !folder)
         return GDK_ACTION_COPY;
-    char *paths = file_list_paths(value);
+    char *paths = drop_paths(drop, value);
     GdkDragAction a = drop_moves(p, folder, gdk_drop_get_actions(drop), paths) ? GDK_ACTION_MOVE : GDK_ACTION_COPY;
     g_free(paths);
     g_object_set_data(G_OBJECT(t), "bb-action", GINT_TO_POINTER(a));
@@ -688,13 +759,13 @@ static gboolean on_drop(GtkDropTarget *t, const GValue *value, double x, double 
         graphene_point_t in = GRAPHENE_POINT_INIT((float)x, (float)y), out;
         if (!gtk_widget_compute_point(p->icons_scroll, p->canvas, &in, &out))
             return false;
-        char *paths = file_list_paths(value), *by = g_strdup_printf("%d %d", (int)(out.x - p->drag_x), (int)(out.y - p->drag_y));
+        char *paths = drop_paths(drop, value), *by = g_strdup_printf("%d %d", (int)(out.x - p->drag_x), (int)(out.y - p->drag_y));
         emit(BBB_ICONS_MOVED, p->id, by, 0, paths);
         g_free(by);
         g_free(paths);
         return true;
     }
-    char *paths = file_list_paths(value);
+    char *paths = drop_paths(drop, value);
     char *where = g_strdup(folder); /* the handler may rebuild the cell */
     dropped(p, where, gdk_drop_get_actions(drop), paths);
     g_free(where);

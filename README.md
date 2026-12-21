@@ -1812,10 +1812,12 @@ operations and Get Info; tabs come from the window's menu (Ctrl+T); the
 keys are the desktop's (Ctrl where macOS has Command; F2 renames in place;
 Delete moves to the Trash, the
 desktop's own freedesktop.org Trash, where a classic file's sidecar goes
-with it and Put Back works). Files dragged out to the desktop's file
-manager go as files with their `._` sidecars beside them, so a copy there
-stays whole; a drop moves on the same disk and copies to another, as the
-Finder's does, Ctrl copying and Shift moving whatever the disk. A file
+with it and Put Back works). A classic file dragged out to the desktop's
+file manager goes as one MacBinary file (`Name.bin`, its forks and Finder
+information whole in it), not as a data file and a separate `._` resource
+file, so the file manager keeps it intact and other tools read it back; a
+host file or folder goes as itself. A drop back in a Blue Box Browser moves
+the originals (Ctrl copies, Shift moves), as the Finder's does. A file
 dragged onto a running program's window is opened by it, as on macOS.
 Icons dragged in the icon view stay where they are put, kept in the same
 Finder information as on macOS (so both systems, and the Finder in a run,
