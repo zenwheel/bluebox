@@ -517,15 +517,20 @@ static void exception_native(cpu68k *c, uint16_t tw)
     cpu_halt(c, "%s (vector %u) at %08X, sr %04X, op %04X", n, v, pc, sr, rd16(pc));
 }
 
-/* Restore what the OS trap dispatcher saved, then return to the caller. */
+/* Restore what the OS trap dispatcher saved, then return to the caller (for a
+ * patch that just returns here; see the frame built in dispatch_aline).  The
+ * saved A0, A1, D1, D2 and A2 are below; A0 goes back only when the trap's
+ * flag bit says it keeps it, and the condition codes come from D0.W. */
 static void os_epilogue_native(cpu68k *c, uint16_t tw)
 {
-    uint16_t saved_a0 = cpu_pop16(c);
+    uint32_t saved_a0 = cpu_pop32(c);
+    c->a[1] = cpu_pop32(c);
     c->d[1] = cpu_pop32(c);
     c->d[2] = cpu_pop32(c);
-    c->a[1] = cpu_pop32(c);
-    if (saved_a0)
-        c->a[0] = cpu_pop32(c);
+    c->a[2] = cpu_pop32(c);
+    uint16_t op = (uint16_t)cpu_pop32(c); /* the trap word, saved above A2 */
+    if (!(op & 0x0100))                   /* bit 8 clear: the trap keeps A0 */
+        c->a[0] = saved_a0;
     c->sr &= (uint16_t)~(SR_N | SR_Z | SR_V | SR_C);
     if (c->d[0] & 0x8000)
         c->sr |= SR_N;
@@ -995,14 +1000,25 @@ static void dispatch_aline(cpu68k *c, uint16_t op)
             c->sr |= SR_Z;
         return;
     }
-    /* Patched by guest code: build the dispatcher's frame on the guest stack. */
-    cpu_push32(c, c->pc);
-    if (save_a0)
-        cpu_push32(c, c->a[0]);
-    cpu_push32(c, c->a[1]);
+    /* Patched by guest code: build the OS trap dispatcher's frame on the guest
+     * stack exactly as a real Mac's did, so a patch that unwinds the frame
+     * itself finds the saved registers and the caller's return where it
+     * expects them.  The 1984 Mac XL Migration Tools (LisaCalc to SYLK)
+     * patch GetHandleSize with a routine that calls the original and then
+     * `ADDQ #4,A7; MOVEM.L (A7)+,A0-A1; MOVEM.L (A7)+,D1-D2/A2; ADDQ #4,A7;
+     * RTS` -- restoring the caller's registers and returning straight to the
+     * caller, past the epilogue stub.  So the dispatcher saves A0, A1, D1, D2
+     * and A2 at fixed offsets above the epilogue stub, with the trap word and
+     * then the caller's return above A2; a patch that merely returns to the
+     * epilogue stub has those put back there instead (A0 only when bit 8 of
+     * the trap word is clear), with the condition codes left from D0.W. */
+    cpu_push32(c, c->pc);   /* the caller's return */
+    cpu_push32(c, op);      /* the trap word (the epilogue reads its flag bit) */
+    cpu_push32(c, c->a[2]);
     cpu_push32(c, c->d[2]);
     cpu_push32(c, c->d[1]);
-    cpu_push16(c, save_a0);
+    cpu_push32(c, c->a[1]);
+    cpu_push32(c, c->a[0]);
     cpu_push32(c, os_epilogue_stub);
     c->d[1] = op;
     c->pc = entry;

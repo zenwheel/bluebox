@@ -301,6 +301,47 @@ extension BlueBox {
             #expect(cpu.pointee.d.1 == 5) // restored by the dispatcher epilogue
         }
 
+        /// A patch that unwinds the dispatcher's register-save frame itself
+        /// and returns straight to the caller, past the epilogue stub, as the
+        /// 1984 Mac XL Migration Tools' GetHandleSize patch does (LisaCalc to
+        /// SYLK): it calls the original, then pops the saved A0, A1, D1, D2 and
+        /// A2 and the caller's return.  The frame the dispatcher builds must be
+        /// laid out exactly so, or the final RTS returns into the weeds.
+        @Test func aPatchCanUnwindTheDispatcherFrameAndReturnToTheCaller() {
+            let original = tb_GetTrapAddress(0xA025, true, false) // GetHandleSize
+            let patch = tb_NewPtr(32, false, false)
+            let words: [UInt16] = [
+                0x5286,                             // ADDQ.L #1,D6
+                0x227C, hi(original), lo(original), // MOVEA.L #orig,A1
+                0x4E91,                             // JSR (A1)
+                0x584F,                             // ADDQ.W #4,A7   (past the epilogue stub)
+                0x4CDF, 0x0300,                     // MOVEM.L (A7)+,A0-A1
+                0x4CDF, 0x0406,                     // MOVEM.L (A7)+,D1-D2/A2
+                0x584F,                             // ADDQ.W #4,A7   (past the trap word)
+                0x4E75,                             // RTS            (to the caller)
+            ]
+            for (i, w) in words.enumerated() { wr16(patch + UInt32(i * 2), w) }
+            tb_SetTrapAddress(patch, 0xA025, true, false)
+            let h = tb_NewHandle(13, false, false)
+            let reason = run([
+                0x7C00,                         // MOVEQ #0,D6
+                0x7205,                         // MOVEQ #5,D1
+                0x7409,                         // MOVEQ #9,D2
+                0x247C, 0x00BE, 0xEF00,         // MOVEA.L #$00BEEF00,A2
+                0x207C, hi(h), lo(h),           // MOVEA.L #h,A0
+                0xA025,                         // _GetHandleSize (patched)
+                0x2E00,                         // MOVE.L D0,D7
+                0xA9F4,
+            ])
+            #expect(reason == "ExitToShell")
+            #expect(cpu.pointee.d.6 == 1)             // the patch ran
+            #expect(cpu.pointee.d.7 == 13)            // GetHandleSize's result
+            #expect(cpu.pointee.d.1 == 5)             // D1 restored by the unwind
+            #expect(cpu.pointee.d.2 == 9)             // D2 restored
+            #expect(cpu.pointee.a.0 == h)             // A0 restored (the trap keeps it)
+            #expect(cpu.pointee.a.2 == 0x00BEEF00)    // A2 restored
+        }
+
         @Test func unimplementedTrapsShareTheUnimplementedAddress() {
             let unimplemented = tb_GetTrapAddress(0xA89F, true, true)
             #expect((0xA800...0xAFFF).contains { $0 != 0xA89F && tb_GetTrapAddress(UInt16($0), true, true) == unimplemented })
