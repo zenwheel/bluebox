@@ -2740,7 +2740,11 @@ folder holds an sRGB system profile and a generic gray one, made by Blue
 Box, and any `.icc` or `.icm` files you add. The image calls of ColorSync's
 scripting library work on JPEG and TIFF files: the profile embedded in one
 read, replaced or taken out, and an image matched, proofed or linked through
-profiles into a new file with the destination's profile in it.
+profiles into a new file with the destination's profile in it. The system
+(display) profile a program or the ColorSync control panel chooses, and the
+defaults it sets by colour space, by use and by display, are kept in a
+`ColorSync Preferences` file in the System Folder's Preferences folder, so
+they are still in force the next time you run.
 
 ### Shared libraries
 

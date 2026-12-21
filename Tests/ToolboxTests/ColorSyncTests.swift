@@ -5,6 +5,16 @@ import Foundation
 import Testing
 import Toolbox
 
+/// The chosen profiles (an earlier test's, kept in the test System Folder)
+/// taken away and forgotten, so a test starts from Blue Box's own sRGB and
+/// gray.
+func forgetColorSyncPrefs() {
+    let prefs = URL(fileURLWithPath: testSystemFolder).appendingPathComponent("Preferences")
+    try? FileManager.default.removeItem(at: prefs.appendingPathComponent("ColorSync Preferences"))
+    try? FileManager.default.removeItem(at: prefs.appendingPathComponent("._ColorSync Preferences"))
+    colorsync_reset()
+}
+
 extension BlueBox {
     /// The ColorSync Manager: profiles and their elements, Blue Box's own
     /// profiles in the ColorSync Profiles folder, color worlds matching
@@ -84,6 +94,8 @@ extension BlueBox {
         }
 
         @Test func systemProfileAndItsElements() {
+            forgetColorSyncPrefs()
+            defer { forgetColorSyncPrefs() } // it chooses an input default below
             launchTestApp()
             var version: UInt32 = 0
             #expect(tb_Gestalt(Int32(bitPattern: fourCC("cmtc")), &version) == 0 && version == 0x0250)
@@ -835,6 +847,32 @@ extension BlueBox {
             let red = Int(bytes[bytes.count - 2]), blue = Int(bytes[bytes.count - 1])
             #expect(red > blue && blue > 0 && red < 255)
             #expect(svcCall("CMValidImage", svcPtr(Int(FSSpec_SIZEOF))) != 0)
+        }
+
+        /// The system profile and the defaults a program (or the control
+        /// panel) chooses are kept in "ColorSync Preferences" in the
+        /// System Folder and are there the next run.
+        @Test func chosenProfilesPersistAcrossRuns() {
+            forgetColorSyncPrefs()
+            defer { forgetColorSyncPrefs() } // don't leave them for later tests
+            launchTestApp()
+            // The Generic Gray profile: a file in the ColorSync Profiles folder.
+            let gray = profile("CMGetDefaultProfileBySpace", fourCC("GRAY"))
+            #expect(description(gray) == "Generic Gray Profile")
+            let loc = svcPtr(72)
+            #expect(svcCall("CMGetProfileLocation", gray, loc) == 0 && rd16(loc) == 1)
+            // Choose it as the system profile and the output default.
+            #expect(svcCall("CMSetSystemProfile", loc + 2) == 0)
+            #expect(svcCall("CMSetDefaultProfileByUse", fourCC("outp"), gray) == 0)
+            #expect(svcCall("CMCloseProfile", gray) == 0)
+            // A restart forgets the in-memory choices; they come back from
+            // the Preferences file, which the test System Folder still has.
+            colorsync_reset()
+            #expect(description(profile("CMGetSystemProfile")) == "Generic Gray Profile")
+            #expect(description(profile("CMGetProfileByAVID", 1)) == "Generic Gray Profile")
+            #expect(description(profile("CMGetDefaultProfileByUse", fourCC("outp"))) == "Generic Gray Profile")
+            // A space with no choice still falls back to Blue Box's own.
+            #expect(description(profile("CMGetDefaultProfileBySpace", fourCC("RGB "))) == "sRGB Profile")
         }
 
         @Test func fromA68kProgram() {

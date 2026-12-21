@@ -129,6 +129,9 @@ static struct {
     uint32_t kind, key;
     char path[CS_PATH];
 } cs_defaults[CS_DEFAULTS];
+/* The chosen profiles are read from the ColorSync Preferences file once,
+ * the first time one is wanted or set after a boot (cs_load_prefs). */
+static bool cs_loaded;
 
 static void matching_reset(void);
 
@@ -136,6 +139,7 @@ void colorsync_reset(void)
 {
     cs_system_path[0] = 0;
     memset(cs_defaults, 0, sizeof cs_defaults);
+    cs_loaded = false;
     matching_reset();
 }
 
@@ -537,8 +541,137 @@ static int32_t open_own(int which, gaddr *prof)
     return open_path(path, prof);
 }
 
+/* ---- Persistence ----
+ *
+ * The chosen profiles survive a restart, as classic ColorSync kept them
+ * in the System Folder: the system (display) profile and the defaults by
+ * space, use and display.  They live in "ColorSync Preferences" in the
+ * Preferences folder (the resource prefs store kit_prefs_put/get keep,
+ * the same the LaserWriter and Chooser use), which is on Blue Box's disk
+ * and so is there the next run.  The system profile is a 'csys' resource
+ * holding its path; the defaults are one 'cdef' resource, each entry its
+ * kind, its key and its path.  A profile inside the System Folder keeps a
+ * "SF/" path in place of the host's, so the choice stays good if the
+ * volume's folder moves. */
+void kit_prefs_put(const char *file, uint32_t type, int16_t id, const char *name, const void *data, size_t len);
+uint8_t *kit_prefs_get(const char *file, uint32_t type, int16_t id, const char *name, size_t *len);
+
+static const char CS_PREFS[] = "ColorSync Preferences";
+enum { CS_T_SYS = CS_SIG('c', 's', 'y', 's'), CS_T_DEF = CS_SIG('c', 'd', 'e', 'f'), CS_PREFS_ID = 128 };
+
+/* A chosen path as it is stored: a profile under the System Folder keeps
+ * a "SF/" prefix in place of its host path. */
+static void cs_store_form(const char *path, char *out, size_t size)
+{
+    const char *sys = fm_system_folder_host();
+    size_t n = sys ? strlen(sys) : 0;
+    if (n && !strncmp(path, sys, n) && path[n] == '/')
+        snprintf(out, size, "SF/%s", path + n + 1);
+    else
+        snprintf(out, size, "%s", path);
+}
+
+/* The host path of a stored one: a "SF/" path is read from the System
+ * Folder as it is now.  False if nothing is there. */
+static bool cs_load_form(const char *stored, char *out, size_t size)
+{
+    if (!strncmp(stored, "SF/", 3))
+        snprintf(out, size, "%s/%s", fm_system_folder_host(), stored + 3);
+    else
+        snprintf(out, size, "%s", stored);
+    struct stat st;
+    return stat(out, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static void put_be32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
+}
+
+/* Keep the defaults in the one 'cdef' resource. */
+static void cs_save_defaults(void)
+{
+    uint8_t buf[CS_DEFAULTS * (10 + CS_PATH)];
+    size_t at = 2;
+    uint16_t count = 0;
+    for (int i = 0; i < CS_DEFAULTS; i++) {
+        if (!cs_defaults[i].kind || !cs_defaults[i].path[0])
+            continue;
+        char stored[CS_PATH];
+        cs_store_form(cs_defaults[i].path, stored, sizeof stored);
+        size_t len = strlen(stored);
+        if (at + 10 + len > sizeof buf)
+            break;
+        put_be32(buf + at, cs_defaults[i].kind);
+        put_be32(buf + at + 4, cs_defaults[i].key);
+        buf[at + 8] = (uint8_t)(len >> 8);
+        buf[at + 9] = (uint8_t)len;
+        memcpy(buf + at + 10, stored, len);
+        at += 10 + len;
+        count++;
+    }
+    buf[0] = (uint8_t)(count >> 8);
+    buf[1] = (uint8_t)count;
+    kit_prefs_put(CS_PREFS, CS_T_DEF, CS_PREFS_ID, NULL, buf, at);
+}
+
+static void cs_save_system(void)
+{
+    if (!cs_system_path[0])
+        return;
+    char stored[CS_PATH];
+    cs_store_form(cs_system_path, stored, sizeof stored);
+    kit_prefs_put(CS_PREFS, CS_T_SYS, CS_PREFS_ID, NULL, stored, strlen(stored));
+}
+
+/* Read the chosen profiles once after a boot (missing or unreadable:
+ * none, so the defaults by space hold). */
+static void cs_load_prefs(void)
+{
+    if (cs_loaded)
+        return;
+    cs_loaded = true;
+
+    size_t n = 0;
+    uint8_t *b = kit_prefs_get(CS_PREFS, CS_T_SYS, CS_PREFS_ID, NULL, &n);
+    if (b) {
+        char stored[CS_PATH], path[CS_PATH];
+        snprintf(stored, sizeof stored, "%.*s", (int)(n < CS_PATH ? n : CS_PATH - 1), (const char *)b);
+        if (cs_load_form(stored, path, sizeof path))
+            snprintf(cs_system_path, sizeof cs_system_path, "%s", path);
+        bb_free(b);
+    }
+
+    b = kit_prefs_get(CS_PREFS, CS_T_DEF, CS_PREFS_ID, NULL, &n);
+    if (b && n >= 2) {
+        uint16_t count = (uint16_t)(b[0] << 8 | b[1]);
+        size_t at = 2;
+        int slot = 0;
+        for (uint16_t i = 0; i < count && slot < CS_DEFAULTS; i++) {
+            if (at + 10 > n)
+                break;
+            uint32_t kind = cs_be32(b + at), key = cs_be32(b + at + 4);
+            size_t len = (size_t)(b[at + 8] << 8 | b[at + 9]);
+            at += 10;
+            if (at + len > n || len >= CS_PATH)
+                break;
+            char stored[CS_PATH], path[CS_PATH];
+            snprintf(stored, sizeof stored, "%.*s", (int)len, (const char *)(b + at));
+            at += len;
+            if (!cs_load_form(stored, path, sizeof path))
+                continue;
+            cs_defaults[slot].kind = kind;
+            cs_defaults[slot].key = key;
+            snprintf(cs_defaults[slot].path, CS_PATH, "%s", path);
+            slot++;
+        }
+    }
+    bb_free(b);
+}
+
 static int32_t open_system(gaddr *prof)
 {
+    cs_load_prefs();
     if (cs_system_path[0] && open_path(cs_system_path, prof) == noErr)
         return noErr;
     return open_own(OWN_SRGB, prof);
@@ -3253,9 +3386,12 @@ int32_t tb_CMSetSystemProfile(gaddr profileFileSpec)
     char path[CS_PATH];
     if (!profileFileSpec)
         return paramErr;
+    cs_load_prefs();
     int32_t err = profile_file(profileFileSpec, path, sizeof path);
-    if (!err)
+    if (!err) {
         snprintf(cs_system_path, sizeof cs_system_path, "%s", path);
+        cs_save_system();
+    }
     return err;
 }
 
@@ -3284,6 +3420,7 @@ static char *default_slot(uint32_t kind, uint32_t key, bool make)
 
 static int32_t open_default(uint32_t kind, uint32_t key, gaddr *prof)
 {
+    cs_load_prefs();
     char *path = default_slot(kind, key, false);
     if (path && path[0] && open_path(path, prof) == noErr)
         return noErr;
@@ -3297,10 +3434,12 @@ static int32_t set_default(uint32_t kind, uint32_t key, gaddr prof)
         return paramErr;
     if (!profile_path(prof, path, sizeof path))
         return cmInvalidProfileLocation;
+    cs_load_prefs();
     char *slot = default_slot(kind, key, true);
     if (!slot)
         return memFullErr;
     snprintf(slot, CS_PATH, "%s", path);
+    cs_save_defaults();
     return noErr;
 }
 
@@ -3360,8 +3499,10 @@ int32_t tb_CMSetProfileByAVID(uint32_t theAVID, gaddr prof)
 {
     int32_t err = set_default(DEF_AVID, theAVID, prof);
     char path[CS_PATH];
-    if (!err && theAVID == main_avid() && profile_path(prof, path, sizeof path))
+    if (!err && theAVID == main_avid() && profile_path(prof, path, sizeof path)) {
         snprintf(cs_system_path, sizeof cs_system_path, "%s", path);
+        cs_save_system();
+    }
     return err;
 }
 
