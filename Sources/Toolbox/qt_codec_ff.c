@@ -221,8 +221,19 @@ static bool svq3_decode_frame(void *s, const qt_video_format *f, const uint32_t 
     return true;
 }
 
+/* End of stream: the picture held back for B-frame reordering (none for a
+ * low-delay stream, which is the usual QuickTime case). */
+static bool svq3_drain_frame(void *s, const qt_video_format *f, uint8_t *frame)
+{
+    svq3_picture pic;
+    if (svq3_drain(s, &pic) != SVQ3_OK)
+        return false;
+    svq3_to_rgba(&pic, f->width, f->height, frame);
+    return true;
+}
+
 const qt_video_codec qt_codec_svq3 = { 0x53565133, svq1_supports, svq3_open_codec, svq3_decode_frame,
-                                       svq3_close_codec };
+                                       svq3_close_codec, svq3_drain_frame };
 
 /* ---- QDesign Music 1 and 2 ---- */
 

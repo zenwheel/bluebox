@@ -38,6 +38,11 @@ qt_vdec *qt_vdec_new(const qt_video_format *f);
 /* Decode one sample into frame (f->width * f->height * 4 bytes); false if
  * the sample is damaged (the frame may be partly updated). */
 bool qt_vdec_decode(qt_vdec *d, const uint8_t *data, size_t len, uint8_t *frame);
+/* At end of stream, emit a frame the decoder held back for reordering
+ * (B-frames); false when none is left (so call again until it is false).
+ * The frame is f->width*f->height*4 bytes, as for qt_vdec_decode.  Most
+ * codecs hold nothing back and always return false. */
+bool qt_vdec_drain(qt_vdec *d, uint8_t *frame);
 void qt_vdec_free(qt_vdec *d);
 /* A save point about to be put back in this process: the host's decoders
  * closed (each made again at its next sample). */
@@ -55,6 +60,9 @@ typedef struct {
     bool (*decode)(void *state, const qt_video_format *f, const uint32_t *palette, const uint8_t *data,
                    size_t len, uint8_t *frame);
     void (*close)(void *state);
+    /* End of stream: emit a frame held back for reordering (B-frames), or
+     * false when none is left.  NULL for codecs that hold nothing back. */
+    bool (*drain)(void *state, const qt_video_format *f, uint8_t *frame);
 } qt_video_codec;
 
 extern const qt_video_codec qt_codec_cvid;  /* Cinepak (qt_codec_cvid.c) */

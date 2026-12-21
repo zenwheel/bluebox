@@ -1432,6 +1432,20 @@ static int svq3_decode_frame(AVCodecContext *avctx, AVFrame *rframe,
     int left;
     int ret = 0, m, i;
 
+    /* End of stream: an empty packet drains the one picture a non-low-delay
+     * stream holds back for B-frame reordering (next_pic, the last decoded),
+     * given once.  Without this the final picture is never emitted. */
+    if (buf_size == 0) {
+        if (s->next_pic->f->data[0] && !s->low_delay && !s->last_frame_output) {
+            *rframe = *s->next_pic->f;
+            s->last_frame_output = 1;
+            *got_frame = 1;
+        }
+        return 0;
+    }
+    /* A real frame follows: a later drain gives the one held back from it. */
+    s->last_frame_output = 0;
+
     s->mb_x = s->mb_y = s->mb_xy = 0;
 
     ret = init_get_bits8(&s->gb, buf, buf_size);
@@ -1684,6 +1698,21 @@ int svq3_decode(svq3_decoder *d, const uint8_t *data, size_t len, svq3_fill_fn f
         out = *s->next_pic->f;
     if (!out.data[0])
         return SVQ3_ERROR;
+    picture_of(s, &out, pic);
+    return SVQ3_OK;
+}
+
+int svq3_drain(svq3_decoder *d, svq3_picture *pic)
+{
+    SVQ3Context *s = &d->s;
+    AVFrame out = { { NULL } };
+    int got = 0;
+    /* An empty packet: svq3_decode_frame gives the held-back picture. */
+    int r = svq3_decode_frame(&d->avctx, &out, &got, NULL, 0);
+    if (r < 0)
+        return SVQ3_ERROR;
+    if (!got || !out.data[0])
+        return SVQ3_NO_FRAME;
     picture_of(s, &out, pic);
     return SVQ3_OK;
 }

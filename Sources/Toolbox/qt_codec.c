@@ -220,6 +220,11 @@ bool qt_vdec_decode(qt_vdec *d, const uint8_t *data, size_t len, uint8_t *frame)
     return d && d->state && d->codec->decode(d->state, &d->format, d->palette, data, len, frame);
 }
 
+bool qt_vdec_drain(qt_vdec *d, uint8_t *frame)
+{
+    return d && d->state && d->codec->drain && d->codec->drain(d->state, &d->format, frame);
+}
+
 void qt_vdec_free(qt_vdec *d)
 {
     if (!d)

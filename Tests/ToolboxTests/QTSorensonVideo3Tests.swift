@@ -105,6 +105,10 @@ enum SVQ3Frames {
             }
         }
 
+        func drain() -> Bool {
+            frame.withUnsafeMutableBufferPointer { qt_vdec_drain(dec, $0.baseAddress) }
+        }
+
         func pixel(_ x: Int, _ y: Int) -> [Int] { (0..<3).map { Int(frame[(y * 32 + x) * 4 + $0]) } }
     }
 
@@ -140,6 +144,31 @@ enum SVQ3Frames {
         #expect(SVQ3Frames.close(d.pixel(4, 4), colour)) // the key frame still
         #expect(d.decode(SVQ3Frames.skipped))
         #expect(SVQ3Frames.close(d.pixel(4, 4), SVQ3Frames.rgb(122, 128, 128)))
+    }
+
+    /// At end of stream the decoder still holds the last picture back for
+    /// B-frame reordering; a drain emits it, so the final frame isn't lost.
+    @Test func endOfStreamDrainsTheHeldBackPicture() throws {
+        let d = try Decoder(lowDelay: false)
+        let key = SVQ3Frames.rgb(134, 134, 122)
+        #expect(d.decode(SVQ3Frames.key))
+        #expect(SVQ3Frames.close(d.pixel(4, 4), key))
+        #expect(d.decode(SVQ3Frames.darker))
+        #expect(SVQ3Frames.close(d.pixel(4, 4), key)) // still the key frame: darker held back
+        // Without the drain the darker frame (the last decoded) would never show.
+        #expect(d.drain())
+        #expect(SVQ3Frames.close(d.pixel(4, 4), SVQ3Frames.rgb(122, 128, 128)))
+        #expect(SVQ3Frames.close(d.pixel(20, 20), key))
+        #expect(!d.drain()) // only the one picture is held back
+    }
+
+    /// A low-delay stream shows each picture as it decodes, so a drain at the
+    /// end gives nothing.
+    @Test func aLowDelayStreamHoldsNothingBackToDrain() throws {
+        let d = try Decoder() // low delay
+        #expect(d.decode(SVQ3Frames.key))
+        #expect(d.decode(SVQ3Frames.darker))
+        #expect(!d.drain())
     }
 
     @Test func damagedFramesFail() throws {

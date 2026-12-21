@@ -56,15 +56,17 @@ What was changed:
 - SVQ3: its pictures are a small `AVFrame` of planes in `svq3.c` (whole
   macroblocks each way, a line of room above and past each line's end,
   kept from one picture to the next in place of the buffer pool); the
-  picture to show is copied out rather than referenced; the end-of-stream
-  flush, frame skipping, debug output and `draw_horiz_band` are left out;
-  the grey-only flag is gone; the watermark's CRC (libavutil's
-  `AV_CRC_16_CCITT`) is written out in `svq3.c`. A reference picture that
-  is missing (the decoder made again after a restore) is drawn by the
-  caller's `svq3_fill_fn` when it gives one, else black as FFmpeg has it.
-  Without low delay FFmpeg holds each picture back a frame (for B-frames);
-  where it would give nothing (the first after a key frame) `svq3_decode`
-  gives the picture just decoded.
+  picture to show is copied out rather than referenced; frame skipping,
+  debug output and `draw_horiz_band` are left out; the grey-only flag is
+  gone; the watermark's CRC (libavutil's `AV_CRC_16_CCITT`) is written out
+  in `svq3.c`. A reference picture that is missing (the decoder made again
+  after a restore) is drawn by the caller's `svq3_fill_fn` when it gives
+  one, else black as FFmpeg has it. Without low delay FFmpeg holds each
+  picture back a frame (for B-frames); where it would give nothing (the
+  first after a key frame) `svq3_decode` gives the picture just decoded,
+  and `svq3_drain` (FFmpeg's end-of-stream flush, an empty packet) gives
+  the last picture held back, so the final frame of such a stream is not
+  lost.
 - What the files took from libavutil is in `compat.h`, written again:
   macros, the byte reader, native-order reads and writes, `av_log` as
   nothing, `ff_thread_once` as `pthread_once`.

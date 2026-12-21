@@ -58,6 +58,7 @@ typedef struct {
 enum {
     SVQ3_OK = 0,
     SVQ3_ERROR = -1,     /* damaged, or not one the decoder knows */
+    SVQ3_NO_FRAME = 1,   /* a drain with nothing held back (see svq3_drain) */
 };
 
 /* Called when a frame predicts from a picture the decoder hasn't got (it
@@ -75,6 +76,12 @@ svq3_decoder *svq3_open(const uint8_t *desc, size_t len, int width, int height);
  * this frame's own. */
 int svq3_decode(svq3_decoder *d, const uint8_t *data, size_t len, svq3_fill_fn fill, void *ctx,
                 svq3_picture *pic);
+/* At the end of the stream, emit the picture the decoder held back for
+ * B-frame reordering (there is at most one, the last frame decoded).
+ * SVQ3_OK with pic set the first call after the last frame; SVQ3_NO_FRAME
+ * when nothing is held (a low-delay stream, or already drained).  pic
+ * stays valid until the next call, as after svq3_decode. */
+int svq3_drain(svq3_decoder *d, svq3_picture *pic);
 void svq3_close(svq3_decoder *d);
 
 /* ---- QDesign Music 1 ('QDMC') and 2 ('QDM2') ----

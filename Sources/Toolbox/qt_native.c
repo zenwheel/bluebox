@@ -1128,6 +1128,24 @@ static bool decode_sample(qt_native *p, int64_t k)
     return ok;
 }
 
+/* Keep the frame just decoded as sample k's picture, in a cache slot. */
+static void cache_pic(qt_native *p, int64_t k)
+{
+    if (!p->video.disp_order || !p->frame)
+        return;
+    int slot = (int)(k % PIC_CACHE);
+    size_t fn = (size_t)p->fw * (size_t)p->fh * 4;
+    if (p->pic_n[slot] != fn) {
+        bb_free(p->pic[slot]);
+        p->pic[slot] = bb_malloc(fn, BB_BYTES);
+        p->pic_n[slot] = fn;
+    }
+    if (p->pic[slot]) {
+        memcpy(p->pic[slot], p->frame, fn);
+        p->pic_for[slot] = k;
+    }
+}
+
 /* Decode on to video sample want. */
 static void video_to(qt_native *p, int64_t want)
 {
@@ -1156,19 +1174,15 @@ static void video_to(qt_native *p, int64_t want)
             continue;
         }
         p->fed1 = k + 1;
-        if (t->disp_order && p->frame) { /* kept, in the slot of the oldest */
-            int slot = (int)(k % PIC_CACHE);
-            size_t fn = (size_t)p->fw * (size_t)p->fh * 4;
-            if (p->pic_n[slot] != fn) {
-                bb_free(p->pic[slot]);
-                p->pic[slot] = bb_malloc(fn, BB_BYTES);
-                p->pic_n[slot] = fn;
-            }
-            memcpy(p->pic[slot], p->frame, fn);
-            p->pic_for[slot] = k;
-        }
+        cache_pic(p, k); /* kept, in the slot of the oldest */
     }
     p->decoded = want;
+    /* End of stream: a non-low-delay codec holds the last picture back for
+     * B-frame reordering; drain it so the final frame isn't lost.  Low-delay
+     * streams (the usual ones) hold nothing back, so this is a no-op. */
+    if (want == (int64_t)t->nsamples - 1 && p->fed1 == (int64_t)t->nsamples && p->frame &&
+        qt_vdec_drain(p->dec, p->frame))
+        cache_pic(p, want);
 }
 
 /* The sample of a text or sprite track showing at ms, or -1. */
