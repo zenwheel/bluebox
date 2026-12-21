@@ -663,8 +663,14 @@ For your own archives whose password you have forgotten, `--brute-force`
 searches for it — but only for the genuinely weak formats, and never on the
 default path:
 
-- **Compact Pro** (`.cpt`) and **classic StuffIt** (`.sit` through StuffIt 5):
-  a short dictionary-and-digits-and-letters search, verified with `unar`.
+- **Compact Pro** (`.cpt`): a short dictionary-and-digits-and-letters search,
+  verified in process against the archive's own CRC-32 — Blue Box reads the
+  Compact Pro catalog itself, since no build of `unar` (or any other tool)
+  opens Compact Pro's encryption, and `lsar` does not even flag it. A
+  candidate is accepted only when the bytes it produces check out, so a wrong
+  password is never reported as right.
+- **classic StuffIt** (`.sit` through StuffIt 5): a short
+  dictionary-and-digits-and-letters search, verified with `unar`.
 - **ShrinkWrap** `.img`/`.smi` images ("RSA Crypt"): a direct search of the
   40-bit RC4 key, with a disk's own HFS structure as the known plaintext. The
   key is 40 bits whatever the password, so the search is 2^40 keys — it runs

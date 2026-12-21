@@ -1,9 +1,11 @@
 // Passwords and password recovery for importing encrypted archives and disk
 // images.
 //
-// Archives (StuffIt, Compact Pro) go through `unar`, which takes a password
-// with -p; disk images (ShrinkWrap's 40-bit RC4 NDIF) are decrypted in
-// ForkStore (diskimage.c).  A password is given with --password, asked for at
+// StuffIt archives go through `unar`, which takes a password with -p;
+// Compact Pro is read and verified natively in ForkStore (compactpro.c),
+// since no build of unar can open its encryption; disk images (ShrinkWrap's
+// 40-bit RC4 NDIF) are decrypted in ForkStore (diskimage.c).  A password is
+// given with --password, asked for at
 // a terminal, or — only with --brute-force, and only for the genuinely weak
 // formats — searched for.  Sound ciphers (StuffIt X's AES) are never searched;
 // they are refused with a message so a forgotten password there is a dead end
@@ -33,8 +35,10 @@ struct IngestOptions {
 /// password can be recovered.
 enum EncryptedKind: Equatable {
     case none
-    /// Compact Pro: a one-byte checksum, no stretching — a dictionary and
-    /// short brute force find a weak password quickly.
+    /// Compact Pro: verified in process against the archive's own CRC-32
+    /// (ForkStore's compactpro.c), so a dictionary and short brute force run
+    /// without a tool per guess.  lsar can neither flag its encryption nor
+    /// test a password, so this is the only path that recognises it.
     case compactPro
     /// Classic StuffIt (1–4.x) or StuffIt 5: weak-to-marginal; a dictionary
     /// and short brute force, verified through unar.
@@ -85,6 +89,14 @@ func archiveEncryption(_ path: String) -> EncryptedKind {
     // StuffIt X (.sitx): "StuffIt!" then 0xA1 0x0A.  AES — never searched.
     let head = readArchiveHead(path, 8)
     if head.count == 8, head.elementsEqual(Array("StuffIt!".utf8)) { return .stuffItX }
+    // Compact Pro: lsar reads the format name but never flags the
+    // encryption (XADMaster has "bit 0 means encryption" as a TODO), so
+    // Blue Box reads the catalog itself to tell an encrypted one.
+    if let data = fullArchiveData(path) {
+        var info = cpt_info()
+        let isCPT = data.withUnsafeBufferPointer { cpt_parse($0.baseAddress, $0.count, &info) }
+        if isCPT, info.is_compactpro { return info.encrypted > 0 ? .compactPro : .none }
+    }
     guard let info = lsarListing(path, password: nil) else { return .none }
     guard info.encrypted else { return .none }
     switch info.format.lowercased() {
@@ -115,6 +127,21 @@ private func readPrefixPublic(_ path: String, _ n: Int) -> [UInt8] {
     guard let h = FileHandle(forReadingAtPath: path) else { return [] }
     defer { try? h.close() }
     return Array((try? h.read(upToCount: n)) ?? Data())
+}
+
+/// The whole data fork unar would read (through a "._" AppleDouble pair or
+/// MacBinary wrapper), for the native Compact Pro reader.  nil when it can't
+/// be read.
+func fullArchiveData(_ path: String) -> [UInt8]? {
+    var f = mac_file()
+    var err = [CChar](repeating: 0, count: 256)
+    if appledouble_read(path, &f, &err, err.count), f.data_len > 0 {
+        defer { mac_file_free(&f) }
+        return Array(UnsafeBufferPointer(start: f.data, count: f.data_len))
+    }
+    mac_file_free(&f)
+    guard let data = FileManager.default.contents(atPath: path) else { return nil }
+    return Array(data)
 }
 
 // MARK: - lsar (listing and verifying a password)
@@ -198,7 +225,30 @@ func resolveTopLevelPassword(_ source: String, options: inout IngestOptions) {
         eprint("note: \(name) is StuffIt X (AES); brute force is refused for sound encryption — use --password\n")
     }
     if options.bruteForce && kind.searchable && kind != .ndifImage {
-        if let pw = searchArchivePassword(source, kind: kind, options: options) {
+        // Compact Pro is tested in process against the archive's own CRC
+        // (lsar cannot test its encryption); other archives go through unar.
+        var verify = passwordOpens
+        if kind == .compactPro {
+            guard let data = fullArchiveData(source) else {
+                eprint("note: \(name) could not be read for a Compact Pro password search\n")
+                return
+            }
+            // Can we check this archive at all? (Its only encrypted members
+            // may use the LZH coding the native reader does not model.)
+            let probe = data.withUnsafeBufferPointer {
+                cpt_verify_password($0.baseAddress, $0.count, "\u{01}\u{02}\u{03}bluebox-probe")
+            }
+            if probe < 0 {
+                eprint("note: \(name)'s Compact Pro encryption can't be verified in process (its members use LZH coding); use --password\n")
+                return
+            }
+            verify = { _, candidate in
+                data.withUnsafeBufferPointer {
+                    cpt_verify_password($0.baseAddress, $0.count, candidate) == 1
+                }
+            }
+        }
+        if let pw = searchArchivePassword(source, kind: kind, options: options, verify: verify) {
             options.password = pw
             eprint("note: brute force found the password for \(name)\n")
             return

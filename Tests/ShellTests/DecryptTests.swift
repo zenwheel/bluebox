@@ -290,6 +290,124 @@ func withMacFile<T>(data: [UInt8], rsrc: [UInt8], _ body: (inout mac_file) -> T)
         #expect(big.contains("abcd"))
     }
 
+    // MARK: - A synthetic Compact Pro archive, verified natively
+
+    /// Build a one-member Compact Pro archive the way compactpro.c reads it:
+    /// an encrypted member whose resource fork is stored literally (RLE as
+    /// identity) and whose data fork is a short run, CRC-32 over the expanded
+    /// forks, the stored bytes RC4'd by the password.  `encrypted: false`
+    /// leaves the member in the clear; `lzh: true` marks the forks as LZH
+    /// (which the native reader does not model).
+    func compactProArchive(password: String, encrypted: Bool = true, lzh: Bool = false) -> [UInt8] {
+        func be16(_ v: Int) -> [UInt8] { [UInt8(v >> 8 & 0xFF), UInt8(v & 0xFF)] }
+        func be32(_ v: UInt32) -> [UInt8] { (0..<4).map { UInt8(v >> (24 - 8 * UInt32($0)) & 0xFF) } }
+
+        let rsrcExp = Array("Hello, Compact Pro!".utf8)   // no 0x81 byte: RLE is identity
+        let dataExp = [UInt8](repeating: 0x41, count: 5)
+        let rsrcComp = rsrcExp
+        let dataComp: [UInt8] = [0x41, 0x81, 0x05]        // a run: 0x41 repeated to five
+
+        var crc = CPT_CRC_INIT
+        crc = rsrcExp.withUnsafeBufferPointer { cpt_crc32(crc, $0.baseAddress, $0.count) }
+        crc = dataExp.withUnsafeBufferPointer { cpt_crc32(crc, $0.baseAddress, $0.count) }
+
+        var payload = rsrcComp + dataComp
+        if encrypted {
+            var st = rc4_state()
+            var key = Array(password.utf8)
+            rc4_init(&st, &key, key.count)
+            payload.withUnsafeMutableBufferPointer { rc4_crypt(&st, $0.baseAddress, $0.count) }
+        }
+
+        let filepos = 8                                   // right after the header
+        var flags = 0
+        if encrypted { flags |= 1 }
+        if lzh { flags |= 2 | 4 }
+        var rec: [UInt8] = [1]                            // volume
+        rec += be32(UInt32(filepos))                      // filepos
+        rec += Array("TEXTttxt".utf8)                     // type, creator
+        rec += be32(0) + be32(0)                          // ctime, mtime
+        rec += be16(0)                                    // Finder flags
+        rec += be32(crc)                                  // CRC-32 over the expanded forks
+        rec += be16(flags)
+        rec += be32(UInt32(rsrcExp.count)) + be32(UInt32(dataExp.count))
+        rec += be32(UInt32(rsrcComp.count)) + be32(UInt32(dataComp.count))
+
+        let name = Array("File".utf8)
+        let entry: [UInt8] = [UInt8(name.count)] + name + rec
+        var catalog: [UInt8] = be32(0)                    // catalog CRC (the reader doesn't recheck it)
+        catalog += be16(1)                                // one entry
+        catalog += [0]                                    // no comment
+        catalog += entry
+
+        let catalogOffset = filepos + payload.count
+        var bytes: [UInt8] = [1, 1, 0x5A, 0x5A] + be32(UInt32(catalogOffset))
+        bytes += payload
+        bytes += catalog
+        return bytes
+    }
+
+    func verifyCPT(_ bytes: [UInt8], _ password: String) -> Int32 {
+        bytes.withUnsafeBufferPointer { cpt_verify_password($0.baseAddress, $0.count, password) }
+    }
+
+    @Test func compactProCRC32MatchesTheJAMCRCVector() {
+        // CRC-32/JAMCRC check value for "123456789".
+        let msg = Array("123456789".utf8)
+        let c = msg.withUnsafeBufferPointer { cpt_crc32(CPT_CRC_INIT, $0.baseAddress, $0.count) }
+        #expect(c == 0x340B_C6D9)
+    }
+
+    @Test func compactProCatalogIsRead() {
+        let bytes = compactProArchive(password: "letmein")
+        var info = cpt_info()
+        let ok = bytes.withUnsafeBufferPointer { cpt_parse($0.baseAddress, $0.count, &info) }
+        #expect(ok && info.is_compactpro && info.entries == 1 && info.encrypted == 1)
+    }
+
+    @Test func compactProVerifiesOnlyTheRightPassword() {
+        let bytes = compactProArchive(password: "letmein")
+        #expect(verifyCPT(bytes, "letmein") == 1)   // the archive's own CRC checks out
+        #expect(verifyCPT(bytes, "wrong") == 0)
+        #expect(verifyCPT(bytes, "") == 0)
+    }
+
+    @Test func compactProWithNoEncryptedMemberCantBeTested() {
+        let bytes = compactProArchive(password: "letmein", encrypted: false)
+        #expect(verifyCPT(bytes, "letmein") == -1) // nothing encrypted to check against
+    }
+
+    @Test func compactProLZHMemberCantBeVerified() {
+        // Encrypted but LZH-coded: the native reader can't expand it, so it
+        // reports "can't tell" rather than a false result.
+        let bytes = compactProArchive(password: "letmein", lzh: true)
+        #expect(verifyCPT(bytes, "letmein") == -1)
+    }
+
+    @Test func compactProIsDetectedAsEncryptedFromAFile() {
+        // lsar never flags Compact Pro encryption; the native reader does.
+        let dir = NSTemporaryDirectory() + "bb-cpt-\(UUID().uuidString)"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let path = dir + "/Archive.cpt"
+        _ = FileManager.default.createFile(atPath: path, contents: Data(compactProArchive(password: "letmein")))
+        #expect(encryptedKind(path) == .compactPro)
+        #expect(EncryptedKind.compactPro.searchable)
+    }
+
+    @Test func compactProBruteForceFindsThePasswordInProcess() {
+        // The whole search runs without spawning a tool: the verifier is the
+        // native in-process one.
+        let bytes = compactProArchive(password: "letmein")
+        var opts = IngestOptions()
+        opts.bruteForce = true
+        opts.quiet = true
+        opts.bruteTries = 5000
+        let found = searchArchivePassword("/x.cpt", kind: .compactPro, options: opts,
+                                          verify: { _, pw in self.verifyCPT(bytes, pw) == 1 })
+        #expect(found == "letmein")
+    }
+
     /// The search returns the password a (stubbed) verifier accepts, and stops
     /// without one when none matches, respecting cancellation.
     @Test func searchFindsAStubbedPassword() {
