@@ -186,7 +186,15 @@ typedef struct {
 enum { R3D_GL_DRAW, R3D_GL_IMAGE, R3D_GL_BITMAP, R3D_GL_CLEAR };
 /* A unit's texture's base format, and its environment. */
 enum { R3D_GL_ALPHA, R3D_GL_LUMINANCE, R3D_GL_LUMINANCE_ALPHA, R3D_GL_INTENSITY, R3D_GL_RGB, R3D_GL_RGBA };
-enum { R3D_GL_MODULATE, R3D_GL_REPLACE, R3D_GL_DECAL, R3D_GL_BLEND, R3D_GL_ADD };
+enum { R3D_GL_MODULATE, R3D_GL_REPLACE, R3D_GL_DECAL, R3D_GL_BLEND, R3D_GL_ADD, R3D_GL_COMBINE };
+/* GL 1.3's combiner (env R3D_GL_COMBINE): its functions, argument sources and
+ * operands, below in OpenGL's order. */
+enum {
+    R3D_GL_C_REPLACE, R3D_GL_C_MODULATE, R3D_GL_C_ADD, R3D_GL_C_ADD_SIGNED,
+    R3D_GL_C_INTERPOLATE, R3D_GL_C_SUBTRACT, R3D_GL_C_DOT3_RGB, R3D_GL_C_DOT3_RGBA
+};
+enum { R3D_GL_S_TEXTURE, R3D_GL_S_CONSTANT, R3D_GL_S_PRIMARY, R3D_GL_S_PREVIOUS };
+enum { R3D_GL_O_COLOR, R3D_GL_O_ONE_MINUS_COLOR, R3D_GL_O_ALPHA, R3D_GL_O_ONE_MINUS_ALPHA };
 
 typedef struct {
     int32_t texture;           /* r3d_texture_new_gl's, or 0: the unit off */
@@ -194,6 +202,13 @@ typedef struct {
     uint8_t base, env;         /* R3D_GL_ALPHA ..., R3D_GL_MODULATE ... */
     uint8_t min, mag;          /* OpenGL's filters: 0 nearest, 1 linear, 2-5 the mipmap ones in OpenGL's order */
     uint8_t wrap[3];           /* s, t, r: 0 repeat, 1 to the edge */
+    /* The combiner (used when env is R3D_GL_COMBINE): its RGB and alpha
+     * functions, each one's three arguments' sources and operands, and the
+     * two scales applied after. */
+    uint8_t combine_rgb, combine_alpha;  /* R3D_GL_C_REPLACE ... */
+    uint8_t src_rgb[3], src_alpha[3];    /* R3D_GL_S_TEXTURE ... */
+    uint8_t op_rgb[3], op_alpha[3];      /* R3D_GL_O_COLOR ... */
+    float rgb_scale, alpha_scale;
     float env_color[4];
 } r3d_glunit;
 

@@ -412,6 +412,15 @@ static void defaults(bbgl_ctx *c)
         s->cur.tex[u][3] = 1;
         s->cur.rtex[u][3] = 1;
         s->env_mode[u] = GL_MODULATE;
+        /* The combiner's defaults (GL 1.3): modulate texture by previous. */
+        s->combine_rgb[u] = s->combine_alpha[u] = GL_MODULATE;
+        s->src_rgb[u][0] = s->src_alpha[u][0] = GL_TEXTURE;
+        s->src_rgb[u][1] = s->src_alpha[u][1] = GL_PREVIOUS;
+        s->src_rgb[u][2] = s->src_alpha[u][2] = GL_CONSTANT;
+        s->operand_rgb[u][0] = s->operand_rgb[u][1] = GL_SRC_COLOR;
+        s->operand_rgb[u][2] = GL_SRC_ALPHA;
+        s->operand_alpha[u][0] = s->operand_alpha[u][1] = s->operand_alpha[u][2] = GL_SRC_ALPHA;
+        s->rgb_scale[u] = s->alpha_scale[u] = 1;
         for (int k = 0; k < 4; k++)
             s->texgen_mode[u][k] = GL_EYE_LINEAR;
         s->obj_plane[u][0][0] = s->eye_plane[u][0][0] = 1;
@@ -1524,19 +1533,31 @@ void bbgl_Fogi(GLenum pname, GLint v)
 /* ---------------------------------------------------------------------- */
 /* Texture environment and coordinate generation */
 
-/* The combiner's settings' defaults (opengl_hib.c saves and sets them). */
-static int combine_default(GLenum pname)
+/* The combiner's settings, accepted and applied (opengl_hib.c saves and
+ * sets them through TexEnv too). Each setting's legal values, by GL 1.3. */
+static bool combine_func_ok(GLenum e, bool rgb)
 {
-    switch (pname) {
-    case GL_COMBINE_RGB: case GL_COMBINE_ALPHA: return GL_MODULATE;
-    case GL_SRC0_RGB: case GL_SRC0_ALPHA: return GL_TEXTURE;
-    case GL_SRC1_RGB: case GL_SRC1_ALPHA: return GL_PREVIOUS;
-    case GL_SRC2_RGB: case GL_SRC2_ALPHA: return GL_CONSTANT;
-    case GL_OPERAND0_RGB: case GL_OPERAND1_RGB: return GL_SRC_COLOR;
-    case GL_OPERAND2_RGB: case GL_OPERAND0_ALPHA: case GL_OPERAND1_ALPHA: case GL_OPERAND2_ALPHA: return GL_SRC_ALPHA;
-    case GL_RGB_SCALE: case GL_ALPHA_SCALE: return 1;
-    default: return -1;
+    switch (e) {
+    case GL_REPLACE: case GL_MODULATE: case GL_ADD: case GL_ADD_SIGNED:
+    case GL_INTERPOLATE: case GL_SUBTRACT:
+        return true;
+    case GL_DOT3_RGB: case GL_DOT3_RGBA:
+        return rgb; /* DOT3 is for COMBINE_RGB, not COMBINE_ALPHA */
+    default:
+        return false;
     }
+}
+
+static bool combine_src_ok(GLenum e)
+{
+    return e == GL_TEXTURE || e == GL_CONSTANT || e == GL_PRIMARY_COLOR || e == GL_PREVIOUS;
+}
+
+static bool combine_operand_ok(GLenum e, bool rgb)
+{
+    if (e == GL_SRC_ALPHA || e == GL_ONE_MINUS_SRC_ALPHA)
+        return true;
+    return rgb && (e == GL_SRC_COLOR || e == GL_ONE_MINUS_SRC_COLOR);
 }
 
 void bbgl_TexEnvfv(GLenum target, GLenum pname, const GLfloat *v)
@@ -1548,20 +1569,79 @@ void bbgl_TexEnvfv(GLenum target, GLenum pname, const GLfloat *v)
         bbgl_error(GL_INVALID_ENUM);
         return;
     }
-    int u = CTX->s.active_unit;
-    if (combine_default(pname) >= 0)
-        return; /* GL 1.3's combiner: not in 1.2, its settings left as they are */
-    if (pname == GL_TEXTURE_ENV_MODE) {
-        GLenum m = (GLenum)v[0];
-        if (m != GL_MODULATE && m != GL_DECAL && m != GL_BLEND && m != GL_REPLACE && m != GL_ADD) {
+    bbgl_server *s = &CTX->s;
+    int u = s->active_unit;
+    GLenum e = (GLenum)v[0];
+    switch (pname) {
+    case GL_TEXTURE_ENV_MODE:
+        if (e != GL_MODULATE && e != GL_DECAL && e != GL_BLEND && e != GL_REPLACE && e != GL_ADD &&
+            e != GL_COMBINE) {
             bbgl_error(GL_INVALID_ENUM);
             return;
         }
-        CTX->s.env_mode[u] = m;
-    } else if (pname == GL_TEXTURE_ENV_COLOR) {
+        s->env_mode[u] = e;
+        break;
+    case GL_TEXTURE_ENV_COLOR:
         for (int i = 0; i < 4; i++)
-            CTX->s.env_color[u][i] = clampf(v[i], 0, 1);
-    } else {
+            s->env_color[u][i] = clampf(v[i], 0, 1);
+        break;
+    case GL_COMBINE_RGB:
+        if (!combine_func_ok(e, true)) {
+            bbgl_error(GL_INVALID_ENUM);
+            return;
+        }
+        s->combine_rgb[u] = e;
+        break;
+    case GL_COMBINE_ALPHA:
+        if (!combine_func_ok(e, false)) {
+            bbgl_error(GL_INVALID_ENUM);
+            return;
+        }
+        s->combine_alpha[u] = e;
+        break;
+    case GL_SRC0_RGB: case GL_SRC1_RGB: case GL_SRC2_RGB:
+        if (!combine_src_ok(e)) {
+            bbgl_error(GL_INVALID_ENUM);
+            return;
+        }
+        s->src_rgb[u][pname - GL_SRC0_RGB] = e;
+        break;
+    case GL_SRC0_ALPHA: case GL_SRC1_ALPHA: case GL_SRC2_ALPHA:
+        if (!combine_src_ok(e)) {
+            bbgl_error(GL_INVALID_ENUM);
+            return;
+        }
+        s->src_alpha[u][pname - GL_SRC0_ALPHA] = e;
+        break;
+    case GL_OPERAND0_RGB: case GL_OPERAND1_RGB: case GL_OPERAND2_RGB:
+        if (!combine_operand_ok(e, true)) {
+            bbgl_error(GL_INVALID_ENUM);
+            return;
+        }
+        s->operand_rgb[u][pname - GL_OPERAND0_RGB] = e;
+        break;
+    case GL_OPERAND0_ALPHA: case GL_OPERAND1_ALPHA: case GL_OPERAND2_ALPHA:
+        if (!combine_operand_ok(e, false)) {
+            bbgl_error(GL_INVALID_ENUM);
+            return;
+        }
+        s->operand_alpha[u][pname - GL_OPERAND0_ALPHA] = e;
+        break;
+    case GL_RGB_SCALE:
+        if (v[0] != 1 && v[0] != 2 && v[0] != 4) {
+            bbgl_error(GL_INVALID_VALUE);
+            return;
+        }
+        s->rgb_scale[u] = v[0];
+        break;
+    case GL_ALPHA_SCALE:
+        if (v[0] != 1 && v[0] != 2 && v[0] != 4) {
+            bbgl_error(GL_INVALID_VALUE);
+            return;
+        }
+        s->alpha_scale[u] = v[0];
+        break;
+    default:
         bbgl_error(GL_INVALID_ENUM);
         return;
     }
@@ -1585,19 +1665,33 @@ void bbgl_TexEnvi(GLenum target, GLenum pname, GLint v)
 
 void bbgl_GetTexEnvfv(GLenum target, GLenum pname, GLfloat *v)
 {
-    int u = CTX->s.active_unit;
+    bbgl_server *s = &CTX->s;
+    int u = s->active_unit;
     if (target != GL_TEXTURE_ENV) {
         bbgl_error(GL_INVALID_ENUM);
         return;
     }
-    if (combine_default(pname) >= 0)
-        v[0] = (float)combine_default(pname);
-    else if (pname == GL_TEXTURE_ENV_MODE)
-        v[0] = (float)CTX->s.env_mode[u];
-    else if (pname == GL_TEXTURE_ENV_COLOR)
-        memcpy(v, CTX->s.env_color[u], 16);
-    else
-        bbgl_error(GL_INVALID_ENUM);
+    switch (pname) {
+    case GL_TEXTURE_ENV_MODE: v[0] = (float)s->env_mode[u]; break;
+    case GL_TEXTURE_ENV_COLOR: memcpy(v, s->env_color[u], 16); break;
+    case GL_COMBINE_RGB: v[0] = (float)s->combine_rgb[u]; break;
+    case GL_COMBINE_ALPHA: v[0] = (float)s->combine_alpha[u]; break;
+    case GL_SRC0_RGB: case GL_SRC1_RGB: case GL_SRC2_RGB:
+        v[0] = (float)s->src_rgb[u][pname - GL_SRC0_RGB];
+        break;
+    case GL_SRC0_ALPHA: case GL_SRC1_ALPHA: case GL_SRC2_ALPHA:
+        v[0] = (float)s->src_alpha[u][pname - GL_SRC0_ALPHA];
+        break;
+    case GL_OPERAND0_RGB: case GL_OPERAND1_RGB: case GL_OPERAND2_RGB:
+        v[0] = (float)s->operand_rgb[u][pname - GL_OPERAND0_RGB];
+        break;
+    case GL_OPERAND0_ALPHA: case GL_OPERAND1_ALPHA: case GL_OPERAND2_ALPHA:
+        v[0] = (float)s->operand_alpha[u][pname - GL_OPERAND0_ALPHA];
+        break;
+    case GL_RGB_SCALE: v[0] = s->rgb_scale[u]; break;
+    case GL_ALPHA_SCALE: v[0] = s->alpha_scale[u]; break;
+    default: bbgl_error(GL_INVALID_ENUM); break;
+    }
 }
 
 void bbgl_GetTexEnviv(GLenum target, GLenum pname, GLint *v)
@@ -2259,6 +2353,8 @@ const GLubyte *bbgl_GetString(GLenum name)
                                 "GL_EXT_blend_color GL_EXT_blend_minmax GL_EXT_blend_subtract "
                                 "GL_EXT_compiled_vertex_array GL_EXT_packed_pixels GL_APPLE_packed_pixels "
                                 "GL_EXT_rescale_normal GL_EXT_texture_env_add GL_SGIS_texture_edge_clamp "
+                                "GL_ARB_texture_env_combine GL_EXT_texture_env_combine "
+                                "GL_ARB_texture_env_dot3 GL_EXT_texture_env_dot3 "
                                 "GL_EXT_texture3D GL_SGIS_generate_mipmap GL_ARB_imaging";
     default: bbgl_error(GL_INVALID_ENUM); return NULL;
     }

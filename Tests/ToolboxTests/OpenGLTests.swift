@@ -551,5 +551,119 @@ extension BlueBox {
             #expect(e != 0)
             gl("aglDestroyContext", [ctx])
         }
+
+        /// GL 1.3's texture combiner (GL_TEXTURE_ENV_MODE = GL_COMBINE): the
+        /// COMBINE_RGB/ALPHA functions, their argument sources and operands,
+        /// and the scales actually change the drawn colour. A 1x1 texture is
+        /// combined with a known primary colour, drawn off screen full-frame,
+        /// and read back with glReadPixels (bytes R, G, B, A; +/- 2 for the
+        /// rounding of 8-bit colour).
+        @Test func textureCombiner() {
+            launchTestApp()
+            let ctx = context()
+            let mem = tb_NewPtr(8 * 8 * 4, false, true)
+            #expect(gl("aglSetOffScreen", [ctx, 8, 8, 32, mem]) == 1)
+
+            let ENV: UInt32 = 0x2300, ENV_MODE: UInt32 = 0x2200, ENV_COLOR: UInt32 = 0x2201
+            let COMBINE: UInt32 = 0x8570, COMBINE_RGB: UInt32 = 0x8571, COMBINE_ALPHA: UInt32 = 0x8572
+            let RGB_SCALE: UInt32 = 0x8573, SUBTRACT: UInt32 = 0x84E7, DOT3_RGB: UInt32 = 0x86AE
+            let CONSTANT: UInt32 = 0x8576, PRIMARY: UInt32 = 0x8577
+            let SRC0_RGB: UInt32 = 0x8580, SRC1_RGB: UInt32 = 0x8581
+            let SRC0_ALPHA: UInt32 = 0x8588
+            let OPERAND0_RGB: UInt32 = 0x8590
+            let ONE_MINUS_SRC_COLOR: UInt32 = 0x0301
+            let MODULATE: UInt32 = 0x2100, ADD: UInt32 = 0x0104, REPLACE: UInt32 = 0x1E01
+            let TEXTURE: UInt32 = 0x1702
+
+            let tex = tb_NewPtr(4, false, true), name = tb_NewPtr(4, false, true)
+            func texColor(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8) {
+                wr8(tex, r); wr8(tex + 1, g); wr8(tex + 2, b); wr8(tex + 3, a)
+                gl("glTexImage2D", [Self.GL_TEXTURE_2D, 0, Self.GL_RGBA, 1, 1, 0, Self.GL_RGBA, Self.GL_UNSIGNED_BYTE, tex])
+            }
+            gl("glGenTextures", [1, name])
+            gl("glBindTexture", [Self.GL_TEXTURE_2D, rd32(name)])
+            gl("glTexParameteri", [Self.GL_TEXTURE_2D, 0x2801 /* MIN */, 0x2600 /* NEAREST */])
+            gl("glTexParameteri", [Self.GL_TEXTURE_2D, 0x2800 /* MAG */, 0x2600 /* NEAREST */])
+            gl("glEnable", [Self.GL_TEXTURE_2D])
+            gl("glColor4f", fp: [0.5, 0.5, 0.5, 1])
+
+            func env(_ pname: UInt32, _ v: UInt32) { gl("glTexEnvi", [ENV, pname, v]) }
+            // A full-frame quad drawn over black; the bottom-left pixel read back.
+            func draw() -> (Int, Int, Int, Int) {
+                gl("glClearColor", fp: [0, 0, 0, 1])
+                gl("glClear", [Self.GL_COLOR_BUFFER_BIT])
+                gl("glBegin", [Self.GL_QUADS])
+                gl("glVertex2f", fp: [-1, -1]); gl("glVertex2f", fp: [1, -1])
+                gl("glVertex2f", fp: [1, 1]); gl("glVertex2f", fp: [-1, 1])
+                gl("glEnd")
+                #expect(gl("glGetError") == 0)
+                let px = tb_NewPtr(4, false, true)
+                gl("glReadPixels", [0, 0, 1, 1, Self.GL_RGBA, Self.GL_UNSIGNED_BYTE, px])
+                let p = rd32(px)
+                return (Int(p >> 24 & 0xFF), Int(p >> 16 & 0xFF), Int(p >> 8 & 0xFF), Int(p & 0xFF))
+            }
+            func near(_ c: (Int, Int, Int, Int), _ r: Int, _ g: Int, _ b: Int, _ a: Int) -> Bool {
+                abs(c.0 - r) <= 2 && abs(c.1 - g) <= 2 && abs(c.2 - b) <= 2 && abs(c.3 - a) <= 2
+            }
+
+            texColor(100, 40, 200, 255)
+            env(ENV_MODE, COMBINE)
+
+            // REPLACE: the texture's colour, straight through.
+            env(COMBINE_RGB, REPLACE)
+            env(SRC0_RGB, TEXTURE)
+            #expect(near(draw(), 100, 40, 200, 255))
+
+            // MODULATE of the default sources (texture * previous, previous
+            // being the primary colour for the first unit): halved.
+            env(COMBINE_RGB, MODULATE)
+            env(SRC0_RGB, TEXTURE)
+            env(SRC1_RGB, 0x8578 /* PREVIOUS */)
+            #expect(near(draw(), 50, 20, 100, 255))
+
+            // RGB_SCALE 2 undoes the half.
+            env(RGB_SCALE, 2)
+            #expect(near(draw(), 100, 40, 200, 255))
+            env(RGB_SCALE, 1)
+
+            // ADD: texture + primary (0.5), the blue clamped to 1.
+            env(COMBINE_RGB, ADD)
+            env(SRC1_RGB, PRIMARY)
+            #expect(near(draw(), 227, 168, 255, 255))
+
+            // ONE_MINUS_SRC_COLOR operand: (1 - texture) * primary.
+            env(COMBINE_RGB, MODULATE)
+            env(OPERAND0_RGB, ONE_MINUS_SRC_COLOR)
+            #expect(near(draw(), 78, 107, 28, 255))
+            env(OPERAND0_RGB, 0x0300 /* SRC_COLOR */)
+
+            // SUBTRACT: primary - texture, the blue clamped to 0.
+            env(COMBINE_RGB, SUBTRACT)
+            env(SRC0_RGB, PRIMARY)
+            env(SRC1_RGB, TEXTURE)
+            #expect(near(draw(), 28, 87, 0, 255))
+
+            // DOT3_RGB against a constant colour: white texture dotted with a
+            // white constant is 4 * 0.75 = 1 (white); against black, 0.
+            texColor(255, 255, 255, 255)
+            env(COMBINE_RGB, DOT3_RGB)
+            env(SRC0_RGB, TEXTURE)
+            env(SRC1_RGB, CONSTANT)
+            gl("glTexEnvfv", [ENV, ENV_COLOR, floats([1, 1, 1, 1])])
+            #expect(near(draw(), 255, 255, 255, 255))
+            gl("glTexEnvfv", [ENV, ENV_COLOR, floats([0, 0, 0, 1])])
+            let dot = draw()
+            #expect(dot.0 <= 2 && dot.1 <= 2 && dot.2 <= 2)
+
+            // COMBINE_ALPHA on its own: REPLACE from the texture's alpha.
+            texColor(10, 20, 30, 160)
+            env(COMBINE_RGB, REPLACE)
+            env(SRC0_RGB, TEXTURE)
+            env(COMBINE_ALPHA, REPLACE)
+            env(SRC0_ALPHA, TEXTURE)
+            #expect(near(draw(), 10, 20, 30, 160))
+
+            gl("aglDestroyContext", [ctx])
+        }
     }
 }

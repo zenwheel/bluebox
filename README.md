@@ -2680,7 +2680,13 @@ tables, convolution, the colour matrix, histogram and minmax) and the
 logical operations (`glLogicOp`'s sixteen, on colours and on indexes; an
 Apple silicon Mac's GPU reads the frame in its shaders, other GPUs a copy
 of it, which `BLUEBOX_GL_NOFETCH=1 bluebox run ...` also takes on Apple
-silicon, to compare). A
+silicon, to compare). The texture environment covers GL 1.3's combiner
+(`GL_TEXTURE_ENV_MODE` set to `GL_COMBINE`): the `COMBINE_RGB`/`COMBINE_ALPHA`
+functions (replace, modulate, add, add-signed, interpolate, subtract and
+the two dot3 forms), each argument's source (texture, constant, primary or
+previous) and operand, and `RGB_SCALE`/`ALPHA_SCALE`, so a game's bump- or
+light-mapping passes draw as they should rather than falling back to plain
+modulation. A
 hibernated or rewound program keeps all of it: its accumulation buffer and
 imaging state come back with the rest of its OpenGL.
 

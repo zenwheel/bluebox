@@ -81,7 +81,9 @@ static const char *shader_source =
     "struct GU { float2 frame; float psize; int clips; int mode; int two_side; int color_sum; int fog;\n"
     "            float fog_start; float fog_end; float fog_density; int alpha_func; float alpha_ref; int stipple;\n"
     "            int point_smooth; int logic; float4 fog_color; int4 dims; int4 base; int4 env; float4 env0; float4 env1;\n"
-    "            uint stipple_bits[32]; };\n"
+    "            uint stipple_bits[32];\n"
+    "            int4 comb_rgb; int4 comb_alpha; int4 src_rgb[2]; int4 src_alpha[2];\n"
+    "            int4 op_rgb[2]; int4 op_alpha[2]; float4 comb_scale[2]; };\n"
     "static float4 f4(const device float *a) { return float4(a[0], a[1], a[2], a[3]); }\n"
     "vertex GOut gvs(uint i [[vertex_id]], const device GV *v [[buffer(0)]], constant GU &u [[buffer(1)]]) {\n"
     "  const device GV &a = v[i]; GOut o;\n"
@@ -93,7 +95,46 @@ static const char *shader_source =
     "  o.psize = u.psize;\n"
     "  return o;\n"
     "}\n"
-    "static float4 genv(float4 c, float4 t, int base, int env, float4 cc) {\n"
+    /* GL 1.3's combiner (see r3d_gl.c for the same in GLSL). */
+    "static float4 csrc(int s, float4 t, float4 cc, float4 prim, float4 prev) {\n"
+    "  if (s == 0) return t; else if (s == 1) return cc; else if (s == 2) return prim; return prev;\n"
+    "}\n"
+    "static float3 coprgb(int op, float4 s) {\n"
+    "  if (op == 0) return s.rgb; else if (op == 1) return float3(1.0) - s.rgb;\n"
+    "  else if (op == 2) return float3(s.a); return float3(1.0 - s.a);\n"
+    "}\n"
+    "static float copa(int op, float4 s) { return op == 3 ? 1.0 - s.a : s.a; }\n"
+    "static float4 gcombine(float4 t, float4 cc, float4 prim, float4 prev, int ui, constant GU &u) {\n"
+    "  int4 sr = u.src_rgb[ui], sa = u.src_alpha[ui], orr = u.op_rgb[ui], oa = u.op_alpha[ui];\n"
+    "  float3 r0 = coprgb(orr.x, csrc(sr.x, t, cc, prim, prev));\n"
+    "  float3 r1 = coprgb(orr.y, csrc(sr.y, t, cc, prim, prev));\n"
+    "  float3 r2 = coprgb(orr.z, csrc(sr.z, t, cc, prim, prev));\n"
+    "  float a0 = copa(oa.x, csrc(sa.x, t, cc, prim, prev));\n"
+    "  float a1 = copa(oa.y, csrc(sa.y, t, cc, prim, prev));\n"
+    "  float a2 = copa(oa.z, csrc(sa.z, t, cc, prim, prev));\n"
+    "  int fr = ui == 0 ? u.comb_rgb.x : u.comb_rgb.y;\n"
+    "  int fa = ui == 0 ? u.comb_alpha.x : u.comb_alpha.y;\n"
+    "  float3 rgb;\n"
+    "  if (fr == 0) rgb = r0;\n"
+    "  else if (fr == 1) rgb = r0 * r1;\n"
+    "  else if (fr == 2) rgb = r0 + r1;\n"
+    "  else if (fr == 3) rgb = r0 + r1 - 0.5;\n"
+    "  else if (fr == 4) rgb = r0 * r2 + r1 * (float3(1.0) - r2);\n"
+    "  else if (fr == 5) rgb = r0 - r1;\n"
+    "  else rgb = float3(4.0 * dot(r0 - 0.5, r1 - 0.5));\n" /* DOT3_RGB / DOT3_RGBA */
+    "  float a;\n"
+    "  if (fa == 0) a = a0;\n"
+    "  else if (fa == 1) a = a0 * a1;\n"
+    "  else if (fa == 2) a = a0 + a1;\n"
+    "  else if (fa == 3) a = a0 + a1 - 0.5;\n"
+    "  else if (fa == 4) a = a0 * a2 + a1 * (1.0 - a2);\n"
+    "  else a = a0 - a1;\n"
+    "  rgb *= u.comb_scale[ui].x;\n"
+    "  if (fr == 7) a = rgb.r; else a *= u.comb_scale[ui].y;\n" /* DOT3_RGBA: alpha is the dot too */
+    "  return clamp(float4(rgb, a), 0.0, 1.0);\n"
+    "}\n"
+    "static float4 genv(float4 c, float4 t, int base, int env, float4 cc, float4 prim, int ui, constant GU &u) {\n"
+    "  if (env == 5) return gcombine(t, cc, prim, c, ui, u);\n"
     "  float3 rgb = c.rgb, tc = t.rgb; float a = c.a, ta = t.a, l = t.r;\n"
     "  if (env == 1) {\n" /* replace */
     "    if (base == 0) a = ta;\n"
@@ -132,17 +173,18 @@ static const char *shader_source =
     "  if (u.point_smooth && length(pc - 0.5) > 0.5) discard_fragment();\n"
     "  bool back = u.two_side && !front;\n"
     "  float4 c = back ? in.bcol : in.col;\n"
+    "  float4 prim = c;\n" /* the primary colour, a combiner source */
     "  if (u.mode == 3) return c;\n"
     "  if (u.mode == 1) c = t0.sample(s0, in.t0.xy);\n"
     "  else if (u.mode == 2) { if (t0.sample(s0, in.t0.xy).a < 0.5) discard_fragment(); }\n"
     "  else {\n"
     "    if (u.dims.x) {\n"
     "      float4 t = u.dims.x == 3 ? v0.sample(s0, in.t0.xyz / in.t0.w) : t0.sample(s0, in.t0.xy / in.t0.w);\n"
-    "      c = genv(c, t, u.base.x, u.env.x, u.env0);\n"
+    "      c = genv(c, t, u.base.x, u.env.x, u.env0, prim, 0, u);\n"
     "    }\n"
     "    if (u.dims.y) {\n"
     "      float4 t = u.dims.y == 3 ? v1.sample(s1, in.t1.xyz / in.t1.w) : t1.sample(s1, in.t1.xy / in.t1.w);\n"
-    "      c = genv(c, t, u.base.y, u.env.y, u.env1);\n"
+    "      c = genv(c, t, u.base.y, u.env.y, u.env1, prim, 1, u);\n"
     "    }\n"
     "    if (u.color_sum) c.rgb = clamp(c.rgb + (back ? in.bspec.rgb : in.spec.rgb), 0.0, 1.0);\n"
     "  }\n"
@@ -230,8 +272,14 @@ typedef struct {
     int32_t dims[4], base[4], env[4];
     float env_color[2][4];
     uint32_t stipple_bits[32];
+    /* The combiner, per unit (x, y): functions, each argument's source and
+     * operand (x, y, z: argument 0, 1, 2), and the RGB and alpha scales. */
+    int32_t comb_rgb[4], comb_alpha[4];
+    int32_t src_rgb[2][4], src_alpha[2][4];
+    int32_t op_rgb[2][4], op_alpha[2][4];
+    float comb_scale[2][4];
 } gl_uniforms;
-_Static_assert(sizeof(gl_uniforms) == 288, "the shader's GU");
+_Static_assert(sizeof(gl_uniforms) == 480, "the shader's GU");
 _Static_assert(sizeof(r3d_glvertex) == 34 * 4, "the shader's GV");
 
 typedef struct {
@@ -995,6 +1043,16 @@ static void encode_gl(R3DFrame *o, id<MTLRenderCommandEncoder> e, id<MTLBuffer> 
         u.base[k] = t->base;
         u.env[k] = t->env;
         memcpy(u.env_color[k], t->env_color, sizeof u.env_color[k]);
+        u.comb_rgb[k] = t->combine_rgb;
+        u.comb_alpha[k] = t->combine_alpha;
+        for (int i = 0; i < 3; i++) {
+            u.src_rgb[k][i] = t->src_rgb[i];
+            u.src_alpha[k][i] = t->src_alpha[i];
+            u.op_rgb[k][i] = t->op_rgb[i];
+            u.op_alpha[k][i] = t->op_alpha[i];
+        }
+        u.comb_scale[k][0] = t->rgb_scale;
+        u.comb_scale[k][1] = t->alpha_scale;
         [e setFragmentTexture:tex && !three ? tex : white atIndex:(NSUInteger)k];
         [e setFragmentTexture:three ? tex : white3d atIndex:(NSUInteger)(2 + k)];
         id<MTLSamplerState> sm = gl_sampler(t);

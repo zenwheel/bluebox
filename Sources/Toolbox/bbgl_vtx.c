@@ -617,7 +617,43 @@ static int env_of(GLenum m)
     case GL_DECAL: return R3D_GL_DECAL;
     case GL_BLEND: return R3D_GL_BLEND;
     case GL_ADD: return R3D_GL_ADD;
+    case GL_COMBINE: return R3D_GL_COMBINE;
     default: return R3D_GL_MODULATE;
+    }
+}
+
+/* The combiner's enums, as the renderer's small numbers (r3d.h). */
+static int comb_func_of(GLenum e)
+{
+    switch (e) {
+    case GL_REPLACE: return R3D_GL_C_REPLACE;
+    case GL_ADD: return R3D_GL_C_ADD;
+    case GL_ADD_SIGNED: return R3D_GL_C_ADD_SIGNED;
+    case GL_INTERPOLATE: return R3D_GL_C_INTERPOLATE;
+    case GL_SUBTRACT: return R3D_GL_C_SUBTRACT;
+    case GL_DOT3_RGB: return R3D_GL_C_DOT3_RGB;
+    case GL_DOT3_RGBA: return R3D_GL_C_DOT3_RGBA;
+    default: return R3D_GL_C_MODULATE;
+    }
+}
+
+static int comb_src_of(GLenum e)
+{
+    switch (e) {
+    case GL_CONSTANT: return R3D_GL_S_CONSTANT;
+    case GL_PRIMARY_COLOR: return R3D_GL_S_PRIMARY;
+    case GL_PREVIOUS: return R3D_GL_S_PREVIOUS;
+    default: return R3D_GL_S_TEXTURE;
+    }
+}
+
+static int comb_op_of(GLenum e)
+{
+    switch (e) {
+    case GL_ONE_MINUS_SRC_COLOR: return R3D_GL_O_ONE_MINUS_COLOR;
+    case GL_SRC_ALPHA: return R3D_GL_O_ALPHA;
+    case GL_ONE_MINUS_SRC_ALPHA: return R3D_GL_O_ONE_MINUS_ALPHA;
+    default: return R3D_GL_O_COLOR;
     }
 }
 
@@ -655,6 +691,16 @@ static void units_state(r3d_glstate *g)
         t->dims = (uint8_t)hd;
         t->base = (uint8_t)base;
         t->env = (uint8_t)env_of(s->env_mode[u]);
+        t->combine_rgb = (uint8_t)comb_func_of(s->combine_rgb[u]);
+        t->combine_alpha = (uint8_t)comb_func_of(s->combine_alpha[u]);
+        for (int i = 0; i < 3; i++) {
+            t->src_rgb[i] = (uint8_t)comb_src_of(s->src_rgb[u][i]);
+            t->src_alpha[i] = (uint8_t)comb_src_of(s->src_alpha[u][i]);
+            t->op_rgb[i] = (uint8_t)comb_op_of(s->operand_rgb[u][i]);
+            t->op_alpha[i] = (uint8_t)comb_op_of(s->operand_alpha[u][i]);
+        }
+        t->rgb_scale = s->rgb_scale[u];
+        t->alpha_scale = s->alpha_scale[u];
         t->min = (uint8_t)min_of(x->min);
         t->mag = x->mag == GL_NEAREST ? 0 : 1;
         t->wrap[0] = (uint8_t)wrap_of(x->wrap_s);

@@ -180,6 +180,12 @@ typedef struct {
     GLuint bound[UNITS][3]; /* 1D, 2D, 3D */
     GLenum env_mode[UNITS];
     float env_color[UNITS][4];
+    /* GL 1.3's texture combiner (env_mode GL_COMBINE): the RGB and alpha
+     * functions, each argument's source and operand, and the two scales. */
+    GLenum combine_rgb[UNITS], combine_alpha[UNITS];
+    GLenum src_rgb[UNITS][3], src_alpha[UNITS][3];
+    GLenum operand_rgb[UNITS][3], operand_alpha[UNITS][3];
+    float rgb_scale[UNITS], alpha_scale[UNITS];
     GLenum texgen_mode[UNITS][4];
     double obj_plane[UNITS][4][4], eye_plane[UNITS][4][4];
     /* GL_SCISSOR_BIT */

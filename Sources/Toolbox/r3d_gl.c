@@ -110,7 +110,9 @@ static const char *rave_fs =
     "layout(std140) uniform GU { vec2 frame; float psize; int clips; int mode; int two_side; int color_sum;\n" \
     "  int fog; float fog_start; float fog_end; float fog_density; int alpha_func; float alpha_ref;\n"       \
     "  int stipple; int point_smooth; int logic; vec4 fog_color; ivec4 dims; ivec4 base; ivec4 env;\n"       \
-    "  vec4 env0; vec4 env1; uvec4 stipple_bits[8]; } u;\n"
+    "  vec4 env0; vec4 env1; uvec4 stipple_bits[8];\n"                                                        \
+    "  ivec4 comb_rgb; ivec4 comb_alpha; ivec4 src_rgb[2]; ivec4 src_alpha[2];\n"                             \
+    "  ivec4 op_rgb[2]; ivec4 op_alpha[2]; vec4 comb_scale[2]; } u;\n"
 
 static const char *gl_vs =
     GU_BLOCK
@@ -141,7 +143,48 @@ static const char *gl_fs =
     "#endif\n"
     "in vec4 vcol; in vec4 vbcol; in vec4 vspec; in vec4 vbspec; in vec4 vt0; in vec4 vt1;\n"
     "out vec4 frag;\n"
-    "vec4 genv(vec4 c, vec4 t, int base, int env, vec4 cc) {\n"
+    /* GL 1.3's combiner: one argument's source and operand (sources TEXTURE,
+     * CONSTANT, PRIMARY, PREVIOUS; operands the colour or alpha, or one minus
+     * it). prim is the primary (vertex) colour, prev the incoming fragment. */
+    "vec4 csrc(int s, vec4 t, vec4 cc, vec4 prim, vec4 prev) {\n"
+    "  if (s == 0) return t; else if (s == 1) return cc; else if (s == 2) return prim; return prev;\n"
+    "}\n"
+    "vec3 coprgb(int op, vec4 s) {\n"
+    "  if (op == 0) return s.rgb; else if (op == 1) return vec3(1.0) - s.rgb;\n"
+    "  else if (op == 2) return vec3(s.a); return vec3(1.0 - s.a);\n"
+    "}\n"
+    "float copa(int op, vec4 s) { return op == 3 ? 1.0 - s.a : s.a; }\n"
+    "vec4 gcombine(vec4 t, vec4 cc, vec4 prim, vec4 prev, int ui) {\n"
+    "  ivec4 sr = u.src_rgb[ui], sa = u.src_alpha[ui], orr = u.op_rgb[ui], oa = u.op_alpha[ui];\n"
+    "  vec3 r0 = coprgb(orr.x, csrc(sr.x, t, cc, prim, prev));\n"
+    "  vec3 r1 = coprgb(orr.y, csrc(sr.y, t, cc, prim, prev));\n"
+    "  vec3 r2 = coprgb(orr.z, csrc(sr.z, t, cc, prim, prev));\n"
+    "  float a0 = copa(oa.x, csrc(sa.x, t, cc, prim, prev));\n"
+    "  float a1 = copa(oa.y, csrc(sa.y, t, cc, prim, prev));\n"
+    "  float a2 = copa(oa.z, csrc(sa.z, t, cc, prim, prev));\n"
+    "  int fr = ui == 0 ? u.comb_rgb.x : u.comb_rgb.y;\n"
+    "  int fa = ui == 0 ? u.comb_alpha.x : u.comb_alpha.y;\n"
+    "  vec3 rgb;\n"
+    "  if (fr == 0) rgb = r0;\n"
+    "  else if (fr == 1) rgb = r0 * r1;\n"
+    "  else if (fr == 2) rgb = r0 + r1;\n"
+    "  else if (fr == 3) rgb = r0 + r1 - 0.5;\n"
+    "  else if (fr == 4) rgb = r0 * r2 + r1 * (vec3(1.0) - r2);\n"
+    "  else if (fr == 5) rgb = r0 - r1;\n"
+    "  else rgb = vec3(4.0 * dot(r0 - 0.5, r1 - 0.5));\n" /* DOT3_RGB / DOT3_RGBA */
+    "  float a;\n"
+    "  if (fa == 0) a = a0;\n"
+    "  else if (fa == 1) a = a0 * a1;\n"
+    "  else if (fa == 2) a = a0 + a1;\n"
+    "  else if (fa == 3) a = a0 + a1 - 0.5;\n"
+    "  else if (fa == 4) a = a0 * a2 + a1 * (1.0 - a2);\n"
+    "  else a = a0 - a1;\n"
+    "  rgb *= u.comb_scale[ui].x;\n"
+    "  if (fr == 7) a = rgb.r; else a *= u.comb_scale[ui].y;\n" /* DOT3_RGBA: alpha is the dot too */
+    "  return clamp(vec4(rgb, a), 0.0, 1.0);\n"
+    "}\n"
+    "vec4 genv(vec4 c, vec4 t, int base, int env, vec4 cc, vec4 prim, int ui) {\n"
+    "  if (env == 5) return gcombine(t, cc, prim, c, ui);\n"
     "  vec3 rgb = c.rgb, tc = t.rgb; float a = c.a, ta = t.a, l = t.r;\n"
     "  if (env == 1) {\n" /* replace */
     "    if (base == 0) a = ta;\n"
@@ -180,17 +223,18 @@ static const char *gl_fs =
     "  if (u.point_smooth != 0 && length(gl_PointCoord - 0.5) > 0.5) discard;\n"
     "  bool back = u.two_side != 0 && !gl_FrontFacing;\n"
     "  vec4 c = back ? vbcol : vcol;\n"
+    "  vec4 prim = c;\n" /* the primary colour, a combiner source */
     "  if (u.mode == 3) return c;\n"
     "  if (u.mode == 1) c = texture(t0s, vt0.xy);\n"
     "  else if (u.mode == 2) { if (texture(t0s, vt0.xy).a < 0.5) discard; }\n"
     "  else {\n"
     "    if (u.dims.x != 0) {\n"
     "      vec4 t = u.dims.x == 3 ? texture(v0s, vt0.xyz / vt0.w) : texture(t0s, vt0.xy / vt0.w);\n"
-    "      c = genv(c, t, u.base.x, u.env.x, u.env0);\n"
+    "      c = genv(c, t, u.base.x, u.env.x, u.env0, prim, 0);\n"
     "    }\n"
     "    if (u.dims.y != 0) {\n"
     "      vec4 t = u.dims.y == 3 ? texture(v1s, vt1.xyz / vt1.w) : texture(t1s, vt1.xy / vt1.w);\n"
-    "      c = genv(c, t, u.base.y, u.env.y, u.env1);\n"
+    "      c = genv(c, t, u.base.y, u.env.y, u.env1, prim, 1);\n"
     "    }\n"
     "    if (u.color_sum != 0) c.rgb = clamp(c.rgb + (back ? vbspec.rgb : vspec.rgb), 0.0, 1.0);\n"
     "  }\n"
@@ -262,8 +306,14 @@ typedef struct {
     int32_t dims[4], base[4], env[4];
     float env_color[2][4];
     uint32_t stipple_bits[32];
+    /* The combiner, per unit (x, y): its functions, each argument's source
+     * and operand (x, y, z: argument 0, 1, 2), and the RGB and alpha scales. */
+    int32_t comb_rgb[4], comb_alpha[4];
+    int32_t src_rgb[2][4], src_alpha[2][4];
+    int32_t op_rgb[2][4], op_alpha[2][4];
+    float comb_scale[2][4];
 } gl_uniforms;
-_Static_assert(sizeof(gl_uniforms) == 288, "the shader's GU");
+_Static_assert(sizeof(gl_uniforms) == 480, "the shader's GU");
 _Static_assert(sizeof(r3d_glvertex) == 34 * 4, "the vertex attributes");
 
 /* RAVE's and QuickDraw 3D's, as the shaders' U. */
@@ -1048,6 +1098,16 @@ static void gl_fill_uniforms(const frame_t *o, const command *c, gl_uniforms *u)
         u->base[k] = t->base;
         u->env[k] = t->env;
         memcpy(u->env_color[k], t->env_color, sizeof u->env_color[k]);
+        u->comb_rgb[k] = t->combine_rgb;
+        u->comb_alpha[k] = t->combine_alpha;
+        for (int i = 0; i < 3; i++) {
+            u->src_rgb[k][i] = t->src_rgb[i];
+            u->src_alpha[k][i] = t->src_alpha[i];
+            u->op_rgb[k][i] = t->op_rgb[i];
+            u->op_alpha[k][i] = t->op_alpha[i];
+        }
+        u->comb_scale[k][0] = t->rgb_scale;
+        u->comb_scale[k][1] = t->alpha_scale;
     }
 }
 
