@@ -916,8 +916,12 @@ A program started from the shell, from its desktop launcher or with
 programs as on macOS, so the shell sees it, and opening it again brings it
 to the front (with the desktop's activation token, on Wayland and X11)
 rather than starting another copy. Its window has the keys the host keeps
-with Super in place of Control: Super+Alt+Ctrl+H hibernates it and
-Super+Alt+Ctrl+D breaks into MacsBug (the MacsBug window of [MacsBug and
+with Super in place of Control: Super+Alt+Ctrl+H hibernates it,
+Super+Alt+Ctrl+S makes a save point and Super+Alt+Ctrl+R goes back to the
+latest (as macOS's Control-Option-Command-S and R, the running program's
+Make Save Point and Restore Save Point; "Saved" or "Restored" shows over
+the window for a moment), and Super+Alt+Ctrl+D breaks into MacsBug (the
+MacsBug window of [MacsBug and
 lldb](#macsbug-and-lldb), when the developer tools are installed or its
 `debugger` setting asks for it). Suspended, it is greyed, with Resume and
 Hibernate over it; the keyboard is theirs (Tab between them, Return or
