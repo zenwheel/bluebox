@@ -384,6 +384,33 @@ extension BlueBox {
             tb_DisposeRgn(rgn)
         }
 
+        /// A polygon framed while a region is open bounds the region by the
+        /// area it encloses, as FrameRect and FrameOval do.  A framed
+        /// polygon that recorded an empty region hid every palette tab's
+        /// title in ImageReady 3.0, which clips a tab's title to the tab's
+        /// own FramePoly region.
+        @Test func openRegionFramePolyEnclosesItsInside() {
+            _ = offscreen()
+            tb_EraseRect(rect(0, 0, 40, 40))
+            let poly = tb_OpenPoly()
+            tb_MoveTo(5, 5)
+            tb_LineTo(35, 5)
+            tb_LineTo(5, 35)
+            tb_LineTo(5, 5)
+            tb_ClosePoly()
+            let rgn = tb_NewRgn()
+            tb_OpenRgn()
+            tb_FramePoly(poly) // its inside goes in, nothing is drawn
+            tb_CloseRgn(rgn)
+            func inside(_ h: Int, _ v: Int) -> Bool { tb_PtInRgn(UInt32(v) << 16 | UInt32(h), rgn) != 0 }
+            #expect(tb_EmptyRgn(rgn) == 0) // not empty (the bug left it empty)
+            #expect(inside(8, 8))          // inside the triangle
+            #expect(!inside(30, 30))       // beyond the diagonal
+            #expect(!black(5, 5))          // nothing drawn: the pen is hidden
+            tb_KillPoly(poly)
+            tb_DisposeRgn(rgn)
+        }
+
         @Test func rectProcBottleneckSeesCalls() {
             _ = offscreen()
             let port = tb_NewPtr(4, false, true)

@@ -1049,6 +1049,13 @@ static void verb_poly(int verb, gaddr poly, gaddr pat)
     hrgn_init(&shape);
     hrgn_init(&frame);
     hrgn_init(&seg);
+    /* The filled shape (the polygon closed and filled even-odd) is wanted
+     * whatever the verb: it is what a region being formed records and what
+     * the non-frame verbs fill.  A framed polygon inside OpenRgn/CloseRgn
+     * must enclose its area, as FrameRect and FrameOval do (ImageReady 3.0
+     * clips a palette tab's title to the tab's FramePoly region: an empty
+     * one hid every title). */
+    poly_region(poly, &shape);
     if (verb == V_FRAME) {
         /* The pen along each edge in turn; the polygon isn't closed for you. */
         gaddr p = rd32(poly);
@@ -1063,8 +1070,6 @@ static void verb_poly(int verb, gaddr poly, gaddr pat)
             uint32_t last = rd32(p + 10 + (uint32_t)(n - 1) * 4);
             wr32(port + GrafPort_pnLoc_off, last);
         }
-    } else {
-        poly_region(poly, &shape);
     }
     set_geom(MACHINE_PRINT_REGION, qrect_get(rd32(poly) + 2), 0, 0);
     geom.poly = poly;
