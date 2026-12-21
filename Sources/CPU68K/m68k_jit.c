@@ -107,7 +107,7 @@ extern void (*cpu68k_ic_jit_written)(gaddr lo, gaddr hi);
 
 enum { HC = JR_CPU, HB = JR_BUDGET };
 enum { MAX_INSN = 64, MAX_BYTES = 512, CODE_SIZE = 64 << 20 };
-#define TRANSLATOR_VERSION 7
+#define TRANSLATOR_VERSION 8
 
 enum { H_ST8, H_ST16, H_ST32, H_PST8, H_PST16, H_PST32, H_EXEC, H_HWLOAD, H_HWREAD, H_HWWRITE };
 
@@ -843,10 +843,10 @@ static void arith(tctx *t, bool sub, int sz, bool cmp)
  * FMOVE, FINT, FINTRZ, FSQRT, FABS, FNEG, FADD, FSUB, FMUL, FDIV, FSGLMUL,
  * FSGLDIV, FCMP and FTST (the 68040's FS and FD forms on a 68040), from a
  * register or memory in .L .S .W .D .B, and FMOVE to a data register or
- * memory in those formats; FBcc is a branch.  Extended and packed
- * operands, the transcendental functions, FMOVECR, the control registers,
- * FMOVEM, FScc, FTRAPcc, FSAVE and FRESTORE run in the interpreter inside
- * the block (FDBcc ends it).  They leave the CCR alone. */
+ * memory in those formats; FBcc is a branch and FScc sets a byte.  Extended
+ * and packed operands, the transcendental functions, FMOVECR, the control
+ * registers, FMOVEM, FTRAPcc, FSAVE and FRESTORE run in the interpreter
+ * inside the block (FDBcc ends it).  They leave the CCR alone. */
 
 #define FP(n) ((uint32_t)offsetof(cpu68k, fp) + 8u * (uint32_t)(n))
 
@@ -1182,6 +1182,49 @@ static bool fp_cond_holds(int cc, int cc4)
     }
 }
 
+/* FScc: a byte of all ones where FBcc's condition holds, else zero, to a
+ * data register or memory, by FPSR's condition codes.  false if not one
+ * translated (FDBcc branches and ends the block; FTRAPcc, which may trap,
+ * runs in the interpreter).  Leaves the CCR alone. */
+static bool fscc_insn(tctx *t)
+{
+    a64_buf *b = &t->b;
+    uint16_t op = t->iop;
+    if (!cur_fpu || (op & 0x0FC0) != 0x0240)
+        return false;
+    int mode = (op >> 3) & 7, reg = op & 7;
+    int cc = ext16(t) & 0x3F;
+    if (!data_alterable(mode, reg)) /* An direct is FDBcc; immediate is FTRAPcc */
+        return false;
+    jea d;
+    if (!ea(t, mode, reg, 1, &d))
+        return false;
+    uint32_t holds = 0;
+    for (int i = 0; i < 16; i++)
+        if (fp_cond_holds(cc, i))
+            holds |= 1u << i;
+    if (d.kind == EA_M)
+        a64_mov(b, false, 3, 1); /* the address, kept over the FPSR read */
+    if (holds == 0)
+        a64_movz(b, false, 2, 0, 0);
+    else if (holds == 0xFFFF)
+        a64_movz(b, false, 2, 0xFF, 0);
+    else {
+        a64_ldst(b, A64_LDRW, 9, HC, FIELD(fpsr));
+        a64_ubfx(b, 9, 9, 24, 4); /* N Z I NaN */
+        a64_mov32(b, 10, holds);
+        a64_shiftv(b, false, 1, 10, 10, 9); /* holds >> the condition code */
+        a64_ubfx(b, 2, 10, 0, 1);
+        a64_sub(b, 2, A64_ZR, 2); /* 0 or all ones; the byte stored */
+    }
+    if (d.kind == EA_M)
+        a64_mov(b, false, 1, 3);
+    ea_put(t, &d, 1);
+    t->fk = FK_NONE;
+    t->clobber = true;
+    return true;
+}
+
 static bool insn(tctx *t)
 {
     a64_buf *b = &t->b;
@@ -1446,7 +1489,7 @@ static bool insn(tctx *t)
         return true;
     }
     case 0xF:
-        return fpu_insn(t);
+        return fpu_insn(t) || fscc_insn(t);
     default:
         return false;
     }
@@ -2787,9 +2830,9 @@ static uint64_t random_double(uint32_t *s)
 }
 
 /* An FPU instruction: mostly the translated kinds (FPm to FPn, <ea> to
- * FPn and FPn to <ea> in .L .S .W .D .B), now and then one the
+ * FPn and FPn to <ea> in .L .S .W .D .B, and FScc), now and then one the
  * interpreter runs in the block (a transcendental function, an extended
- * operand, FMOVE to and from FPCR and FPSR, FScc). */
+ * operand, FMOVE to and from FPCR and FPSR). */
 static void fpu_gen(gen *g)
 {
     uint32_t *s = g->s;
@@ -2839,7 +2882,12 @@ static void fpu_gen(gen *g)
         case 0: put(g, (uint16_t)(rx << 10 | ry << 7 | (rnd(s) & 1 ? 0x0E : 0x10))); return; /* FSIN, FETOX */
         case 1: g->w[0] |= (uint16_t)dn; put(g, 0x9000); return; /* Dn to FPCR: a rounding mode */
         case 2: g->w[0] |= (uint16_t)dn; put(g, (uint16_t)(0xA000 | (rnd(s) & 1 ? 0x1000 : 0x0800))); return;
-        case 3: g->w[0] = (uint16_t)(0xF240 | dn); put(g, (uint16_t)(rnd(s) % 16)); return; /* FScc Dn */
+        case 3: { /* FScc, to a data register or through an address register */
+            int m = (int[]){ 0, 2, 3, 4 }[rnd(s) % 4];
+            g->w[0] = (uint16_t)(0xF240 | m << 3 | dn);
+            put(g, (uint16_t)(rnd(s) % 0x20));
+            return;
+        }
         default: g->w[0] |= (uint16_t)(2 << 3 | (rnd(s) % 8)); put(g, (uint16_t)(0x4800 | ry << 7 | opmode)); return; /* .X */
         }
     }

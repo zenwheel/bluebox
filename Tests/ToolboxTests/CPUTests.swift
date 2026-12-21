@@ -127,6 +127,44 @@ extension BlueBox {
             #expect(seen[0] == seen[1] && rd8(ier) == under)
         }
 
+        /// FScc, translated, sets a byte of all ones where its condition
+        /// holds for FPSR's codes (set here by FTST) and zero where it
+        /// doesn't, in a data register (its upper bytes kept) and in memory,
+        /// as the interpreter does.  FSEQ holds when the tested value was
+        /// zero, FSNE when it wasn't.
+        @Test func jitTranslatesFScc() {
+            guard cpu_jit_available() else { return }
+            bootMachine()
+            let at: UInt32 = 0x5000_0000
+            let dst: UInt32 = 0x5000_1000
+            // FTST FP0; FSEQ D1; FSNE D2; FSEQ (A0); BRA *
+            let code: [UInt16] = [0xF200, 0x003A, 0xF241, 0x0001, 0xF242, 0x000E, 0xF250, 0x0001, 0x60FE]
+            for value in [0.0, -3.5] {
+                var seen: [(UInt32, UInt32, UInt8)] = []
+                for jit in [false, true] {
+                    for (i, w) in code.enumerated() { wr16(at + UInt32(i * 2), w) }
+                    wr8(dst, 0x55)
+                    var c = cpu68k()
+                    cpu_init(&c)
+                    cpu_set_model(&c, 68040, 68881)
+                    c.pc = at
+                    c.fp.0 = value
+                    c.d.1 = 0x1122_3344
+                    c.d.2 = 0x1122_3344
+                    c.a.0 = dst
+                    cpu_jit_enabled = jit
+                    _ = cpu_run(&c, 4)
+                    cpu_jit_enabled = false
+                    seen.append((c.d.1, c.d.2, rd8(dst)))
+                    let eq: UInt8 = value == 0 ? 0xFF : 0x00
+                    let ne: UInt8 = value == 0 ? 0x00 : 0xFF
+                    #expect(c.d.1 == 0x1122_3300 | UInt32(eq) && c.d.2 == 0x1122_3300 | UInt32(ne)
+                            && rd8(dst) == eq, "jit \(jit) value \(value): d1 \(c.d.1), d2 \(c.d.2), mem \(rd8(dst))")
+                }
+                #expect(seen[0] == seen[1], "value \(value): interpreter \(seen[0]) vs JIT \(seen[1])")
+            }
+        }
+
         @Test func jitMatchesInterpreterOnRandomBlocks() {
             guard cpu_jit_available() else { return }
             bootMachine()
