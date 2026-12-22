@@ -2302,7 +2302,17 @@ const hb_static hb_statics[] = {
     { "CPU68K/cpu68k_strict.c", "op_pmmu030.srp", 8, 0, 0xc95d3f855a783b82 },
     { "CPU68K/cpu68k_strict.c", "op_pmmu030.tc", 4, 0, 0x4984645b460455b1 },
     { "CPU68K/cpu68k_strict.c", "op_pmmu030.tt", 8, 0, 0xc95d3f855a783b82 },
+    { "CPU68K/m68k_jit.c", "g_selftest_escaped", 1, 0, 0xa6aba2e36699f918 },
     { "CPUPPC/ppc_vec.c", "ppc_altivec", 1, 0, 0xa6aba2e36699f918 },
+    { "ForkStore/diskcrypt_glcompute.c", "cipher_ssbo", 4, 0, 0x4984645b460455b1 },
+    { "ForkStore/diskcrypt_glcompute.c", "compute_source", 8, 3, 0x3f8fbaebd5612a91 },
+    { "ForkStore/diskcrypt_glcompute.c", "context", 8, 3, 0xd7288dc52e97bd02 },
+    { "ForkStore/diskcrypt_glcompute.c", "display", 8, 3, 0xd7288dc52e97bd02 },
+    { "ForkStore/diskcrypt_glcompute.c", "found_cap", 4, 0, 0xb34e18f570e7c710 },
+    { "ForkStore/diskcrypt_glcompute.c", "found_ssbo", 4, 0, 0x4984645b460455b1 },
+    { "ForkStore/diskcrypt_glcompute.c", "ok", 1, 0, 0xa6aba2e36699f918 },
+    { "ForkStore/diskcrypt_glcompute.c", "program", 4, 0, 0x4984645b460455b1 },
+    { "ForkStore/diskcrypt_glcompute.c", "tried_setup", 1, 0, 0xa6aba2e36699f918 },
     { "ForkStore/hfsbuild.c", "sort_compare", 8, 2, 0x4e6b49877cd40551 },
     { "Toolbox/aem.c", "coercion_room", 8, 0, 0x2c36dcdb10ee83fb },
     { "Toolbox/aem.c", "coercions", 16, 4, 0x5002b9f2a1db35e2 },
@@ -2817,6 +2827,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/codecheck.c", "nregions", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/codecheck.c", "regions", 16384, 94, 0x8ea4a2ab3c68c29b },
     { "Toolbox/colorsync.c", "cs_defaults", 16512, 0, 0x7035f1f6727222b6 },
+    { "Toolbox/colorsync.c", "cs_loaded", 1, 0, 0xa6aba2e36699f918 },
     { "Toolbox/colorsync.c", "cs_nsessions", 4, 0, 0xb34e18f570e7c710 },
     { "Toolbox/colorsync.c", "cs_sessions", 64, 35, 0xe3410640a42c837a },
     { "Toolbox/colorsync.c", "cs_system_path", 1024, 0, 0xaed46b2759dc8470 },
@@ -4409,7 +4420,7 @@ const hb_static hb_statics[] = {
     { "Toolbox/xpp.c", "user_call.data", 4624, 0, 0x102c2b3c0e1ca209 },
     { "Toolbox/xpp.c", "xpp_asp_control.status", 4624, 0, 0x102c2b3c0e1ca209 },
 };
-const unsigned hb_nstatics = 2142;
+const unsigned hb_nstatics = 2153;
 
 /* By the file the tag is written in and the type as written. */
 const hb_typemap hb_types[] = {
