@@ -513,7 +513,7 @@ make packages                                   # build/packages
 BLUEBOX_APT_KEY=~/keys/bluebox-apt-key.asc make packages ARCH=arm64 SUITES=noble
 ```
 
-##### Signing the apt repository
+##### Signing the apt repository and the Arch packages
 
 apt checks a repository's `InRelease` against a key it was given. Without
 `BLUEBOX_APT_KEY` the repository is unsigned and its sources files say
@@ -546,14 +546,25 @@ the public key as `bluebox-archive-keyring.gpg`, and a
 and names `BLUEBOX_APT_URL` (default
 `https://www.zenwheel.com/software/bluebox/apt`).
 
+The same key signs the Arch packages. `pacman -U URL` always also fetches
+`URL.sig`, so a built `.pkg.tar.zst` must have a detached signature beside
+it or the install fails before it starts (with nothing published there the
+web site answers that request with its 404 page, which pacman rejects as
+"Exceeded the maximum allowed file size"). With `BLUEBOX_APT_KEY`, the Arch
+build writes `arch/ARCH/bluebox-VERSION-1-ARCH.pkg.tar.zst.sig` beside each
+package and the public key as `arch/bluebox-archive-keyring.gpg`; without
+it the packages are left unsigned.
+
 ##### Publishing on the web site
 
 The packages go beside the appcast, in the site's
 `static/software/bluebox`: the source tarball there (the PKGBUILD's
 `source=` downloads it from that folder), the repository in `apt/` and the
-Arch packages in `arch/`. `make publish-packages` copies them in, adding to
-`apt/pool` and replacing the repository's indexes, and refuses a repository
-that isn't signed; then deploy the site as for a release:
+Arch packages, their `.sig` signatures and `bluebox-archive-keyring.gpg` in
+`arch/`. `make publish-packages` copies them in, adding to `apt/pool` and
+replacing the repository's indexes, and refuses an unsigned apt repository
+or an Arch package with no `.sig` beside it (set `BLUEBOX_PUBLISH_UNSIGNED=1`
+to publish unsigned anyway); then deploy the site as for a release:
 
 ```sh
 BLUEBOX_APT_KEY=~/keys/bluebox-apt-key.asc make packages
@@ -562,9 +573,11 @@ make publish-packages            # SITE=... for a site checkout elsewhere
 ```
 
 The Arch packages are over Cloudflare Pages' 25 MiB limit, so `deploy.sh`
-puts them in R2 like the larger zips; the `.deb`s are under it. Old `.deb`s
-stay in `apt/pool` (apt never asks for them); delete them there when you
-like.
+puts them in R2 like the larger zips; the `.deb`s are under it. The `.sig`
+signatures and `bluebox-archive-keyring.gpg` are tiny and served from Pages,
+at the same `arch/` path pacman fetches the package from — make sure
+`deploy.sh` uploads them too. Old `.deb`s stay in `apt/pool` (apt never asks
+for them); delete them there when you like.
 
 ##### Installing from the repository
 
@@ -589,10 +602,25 @@ curl -fsSLO https://www.zenwheel.com/software/bluebox/arch/PKGBUILD
 makepkg -si
 ```
 
-or install a built package (`x86_64` or `aarch64`):
+or install a built package (`x86_64` or `aarch64`). The published packages
+are signed, and `pacman -U` of a URL also fetches the `.sig` beside it and
+checks it, so trust Blue Box's key in pacman's keyring once first (without
+it pacman rejects the package as "invalid or corrupted (PGP signature)"):
 
 ```sh
+curl -fsSLO https://www.zenwheel.com/software/bluebox/arch/bluebox-archive-keyring.gpg
+gpg --show-keys bluebox-archive-keyring.gpg     # the fingerprint should be the one noted above
+sudo pacman-key --add bluebox-archive-keyring.gpg
+sudo pacman-key --lsign-key FINGERPRINT         # the fingerprint from the line above
 sudo pacman -U https://www.zenwheel.com/software/bluebox/arch/bluebox-VERSION-1-x86_64.pkg.tar.zst
+```
+
+To install without trusting the key (only from a source you trust), turn
+signature checking off for the one command instead:
+
+```sh
+sudo pacman -U --config <(sed 's/^SigLevel.*/SigLevel = Never/' /etc/pacman.conf) \
+	https://www.zenwheel.com/software/bluebox/arch/bluebox-VERSION-1-x86_64.pkg.tar.zst
 ```
 
 `apt update` refuses the repository if its signature doesn't match the key
