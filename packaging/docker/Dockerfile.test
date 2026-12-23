@@ -39,6 +39,12 @@ RUN set -e; \
 		sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf; \
 		pacman-key --init; \
 		(pacman-key --populate archlinuxarm 2>/dev/null || pacman-key --populate archlinux); \
+		keyring=/srv/bluebox-out/arch/bluebox-archive-keyring.gpg; \
+		if [ -f "$keyring" ]; then \
+			fpr=$(gpg --show-keys --with-colons "$keyring" | awk -F: '/^fpr/ { print $10; exit }'); \
+			pacman-key --add "$keyring"; \
+			pacman-key --lsign-key "$fpr"; \
+		fi; \
 		pacman -Syu --noconfirm; \
 		log=/var/log/bluebox-install.log; \
 		pacman -U --noconfirm /srv/bluebox-out/arch/$ARCH/bluebox-[0-9]*.pkg.tar.zst >$log 2>&1 || { cat $log; exit 1; }; \

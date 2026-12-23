@@ -29,7 +29,8 @@
 #   BLUEBOX_PKG_OUT     the output folder (default build/packages):
 #                         src/bluebox-VERSION.tar.gz
 #                         aur/bluebox/PKGBUILD, .SRCINFO   what would go to the AUR
-#                         arch/ARCH/bluebox-VERSION-1-ARCH.pkg.tar.zst
+#                         arch/ARCH/bluebox-VERSION-1-ARCH.pkg.tar.zst (and .sig,
+#                           and arch/bluebox-archive-keyring.gpg, when signed)
 #                         deb/SUITE/bluebox_VERSION-1~SUITE_ARCH.deb
 #                         apt/  pool/, dists/SUITE/..., the keyring, bluebox-SUITE.sources
 #                         test/  what the tests saw (logs, screenshots)
@@ -38,8 +39,10 @@
 #   BLUEBOX_PKG_PREFIX  the images' and volumes' name prefix (default bluebox-pkg)
 #   BLUEBOX_LINUX_JOBS  compile jobs at once (default 4; see linux.sh)
 #   BLUEBOX_APT_KEY     an armoured secret key file to sign the repository
-#                       with (InRelease, Release.gpg); its public half is
-#                       written as apt/bluebox-archive-keyring.gpg
+#                       with (InRelease, Release.gpg) and the Arch packages
+#                       (a detached .pkg.tar.zst.sig beside each, so pacman -U
+#                       of a URL can verify it); its public half is written as
+#                       apt/bluebox-archive-keyring.gpg and arch/bluebox-archive-keyring.gpg
 #   BLUEBOX_APT_URL     where the repository is served, for its sources files
 #                       (default https://www.zenwheel.com/software/bluebox/apt)
 #   BLUEBOX_APT_TEST_KEY=1  sign with a throwaway key made in the container
@@ -53,8 +56,9 @@
 # publish DIR copies into DIR, the folder served as the PKGBUILD's url and
 # BLUEBOX_APT_URL's parent (the site's static/software/bluebox): the source
 # tarball, which the PKGBUILD downloads; apt/ (pool/ added to, dists/ and
-# the sources files replaced); and arch/, the Arch packages.  It refuses an
-# unsigned repository unless BLUEBOX_PUBLISH_UNSIGNED=1.
+# the sources files replaced); and arch/, the Arch packages with their .sig
+# signatures and keyring.  It refuses an unsigned apt repository, or an Arch
+# package with no .sig beside it, unless BLUEBOX_PUBLISH_UNSIGNED=1.
 #
 # Building fetches what it needs (images, packages, Swift, SwiftPM's
 # dependencies); the tests' checks run with no network.  Nothing is uploaded.
@@ -215,9 +219,17 @@ build_arch() {
 	sed -e "s/^pkgver=.*/pkgver=$archver/" -e "s/^sha256sums=.*/sha256sums=('$sum')/" \
 		"$repo/packaging/arch/PKGBUILD" >"$out/aur/bluebox/PKGBUILD.$pkgarch"
 	mv "$out/aur/bluebox/PKGBUILD.$pkgarch" "$out/aur/bluebox/PKGBUILD"
-	rm -f "$out/arch/$pkgarch"/*.pkg.tar.zst
+	rm -f "$out/arch/$pkgarch"/*.pkg.tar.zst "$out/arch/$pkgarch"/*.pkg.tar.zst.sig
+	runopts="-e BLUEBOX_JOBS=$jobs"
+	# Sign the packages with the apt repository's key, if given, so
+	# `pacman -U URL` can verify them: inside.sh writes URL.sig beside each
+	# and exports the public key as arch/bluebox-archive-keyring.gpg.
+	if [ -n "${BLUEBOX_APT_KEY:-}" ]; then
+		key=$(cd "$(dirname "$BLUEBOX_APT_KEY")" && pwd)/$(basename "$BLUEBOX_APT_KEY")
+		runopts="$runopts -v $key:/key.asc:ro"
+	fi
 	start=$(date +%s)
-	runopts="-e BLUEBOX_JOBS=$jobs" inside "$img" arch-build "$archver" "$pkgarch"
+	inside "$img" arch-build "$archver" "$pkgarch"
 	echo "package.sh: arch ($pkgarch) built in $(($(date +%s) - start)) s" >&2
 	ls -l "$out/arch/$pkgarch"
 }
@@ -347,8 +359,17 @@ publish() {
 		if [ -f "$f" ]; then cp "$f" "$dir/apt/"; fi
 	done
 	for f in "$out"/arch/*/*.pkg.tar.zst; do
-		if [ -f "$f" ]; then cp "$f" "$dir/arch/"; fi
+		[ -f "$f" ] || continue
+		if [ ! -f "$f.sig" ] && [ -z "${BLUEBOX_PUBLISH_UNSIGNED:-}" ]; then
+			echo "package.sh: $f has no signature beside it; pacman -U of its URL would fail fetching the .sig. Build with BLUEBOX_APT_KEY to sign the packages, or set BLUEBOX_PUBLISH_UNSIGNED=1 to publish them unsigned." >&2
+			exit 1
+		fi
+		cp "$f" "$dir/arch/"
+		[ -f "$f.sig" ] && cp "$f.sig" "$dir/arch/"
 	done
+	if [ -f "$out/arch/bluebox-archive-keyring.gpg" ]; then
+		cp "$out/arch/bluebox-archive-keyring.gpg" "$dir/arch/"
+	fi
 	cp "$pkgbuild" "$dir/arch/PKGBUILD"
 	echo "published into $dir:"
 	(cd "$dir" && find "$(basename "$tarball")" apt arch -type f | sort)

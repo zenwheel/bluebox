@@ -27,6 +27,25 @@ arch_build() {
 	# (Arch Linux ARM's makepkg.conf makes .pkg.tar.xz; Arch's, .zst.)
 	PKGEXT=.pkg.tar.zst makepkg -f --nodeps --noconfirm
 	cp ./*.pkg.tar.zst "/out/arch/$arch/"
+	# A detached signature beside each package, so `pacman -U URL` (which
+	# also fetches URL.sig) can verify it.  Signed with the apt
+	# repository's key (/key.asc, mounted from BLUEBOX_APT_KEY); its public
+	# half is written as bluebox-archive-keyring.gpg for a client (and the
+	# arch test) to trust.  No key: the packages are left unsigned.
+	if [ -f /key.asc ]; then
+		GNUPGHOME=$(mktemp -d)
+		export GNUPGHOME
+		gpg --batch --import /key.asc
+		fpr=$(gpg --batch --with-colons --list-secret-keys | awk -F: '/^fpr/ { print $10; exit }')
+		for p in /out/arch/"$arch"/bluebox-[0-9]*.pkg.tar.zst; do
+			gpg --batch --yes -u "$fpr" --detach-sign --no-armor -o "$p.sig" "$p"
+		done
+		# (written aside and renamed: the other architecture's build may be
+		# writing the same file at the same time, under make -j)
+		gpg --batch --export "$fpr" >"/out/arch/.keyring.$arch"
+		mv "/out/arch/.keyring.$arch" /out/arch/bluebox-archive-keyring.gpg
+		rm -rf "$GNUPGHOME"
+	fi
 	for p in ./bluebox-[0-9]*.pkg.tar.zst; do
 		echo "== $p"
 		pacman -Qip "$p"
