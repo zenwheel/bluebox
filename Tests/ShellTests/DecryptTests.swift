@@ -408,6 +408,80 @@ func withMacFile<T>(data: [UInt8], rsrc: [UInt8], _ body: (inout mac_file) -> T)
         #expect(found == "letmein")
     }
 
+    // MARK: - A genuine Compact Pro archive from the corpus
+
+    /// CISProcs.cpt, a 572-byte Compact Pro archive shipped with White Knight
+    /// (base64 of the real file, unmodified).  Its catalog holds two file
+    /// members, neither encrypted: the first is RLE-coded (a 229-byte data
+    /// fork, here stored literally, CRC-32 0xF4E9D45A over the expanded data),
+    /// the second LZH-coded.  No encrypted Compact Pro archive exists in the
+    /// corpus, so this real file exercises the catalog reader directly and the
+    /// verifier's RLE+CRC path after the member is re-keyed below.
+    static let realCPT = """
+    AQEl5wAAAbYXExcKAFUUjAIEQVReTQkANgwSBQAAAA8WAFgUqgIQQVREUCAwODIzLTMzNTY2NwkAMQvgBQAAABQEAEld6AkAKwfQ
+    CQAAAAMEAAYARgwAShQeAgZSRVRVUk4NAFUUjAIHVUtDTlNeTQoAShQeAgRIb3N0CwBVFIwCBUNJU15NCABKFB4CAklEEQBVFIwC
+    C3lvdXIsYWNjdF5NCgBKFB4CBHdvcmQPAFUUjAIJeW91ci5wd15NCABVFIwCAl5QDABKFB4CBlJFVFVSThAAVRSMAgpTRVQgMTY6
+    OF5NCABVFIwCAl5NPQAAAAAAAAQAAAAAAAAAAABAAAAAAAB3cGdlBldgYAAABHZkcHV3VVVQRkYABwAAYAcGcAAAAAAFcGdoBggL
+    AAIDJEQ1AAAAAFACEgLdxrKlYV+s5xlXnhCk+F0r433YXVj57GkJV4Zx1bddnjZZstt9IZyxu3y9qzpHXqhlihCPxywzrlEyvrO+
+    +GdMgTjSdeVMTUcvnfjxFWw376f3Ymd9zxe7gSv/0/3Xw++nTspvvp1/FO+X73BtB/PN+w4zGVbu2uTYQAAAucd9IQACABJDb21w
+    dVNlcnZl0URQLlBST0MBAAAACFJSQ1BXSzExo61jD6OtYxEAAPTp1FoAAAAAAAAAAADlAAAAAAAAAOURQ29tcHVTZXJ2ZdFEUC5U
+    WFQBAAAA7VRFWFQ/Pz8/o4lsrKOtYwgAAI/QjuUABAAAAAAAAAD3AAAAAAAAAMk=
+    """
+
+    func realArchiveBytes() -> [UInt8] {
+        [UInt8](Data(base64Encoded: Self.realCPT, options: .ignoreUnknownCharacters)!)
+    }
+
+    @Test func realCompactProCatalogIsRead() {
+        // The reader walks a genuine catalog: two file members, neither flagged
+        // encrypted (the second's LZH bit must not be read as encryption).
+        let bytes = realArchiveBytes()
+        #expect(bytes.count == 572)
+        var info = cpt_info()
+        let ok = bytes.withUnsafeBufferPointer { cpt_parse($0.baseAddress, $0.count, &info) }
+        #expect(ok && info.is_compactpro)
+        #expect(info.entries == 2 && info.encrypted == 0)
+    }
+
+    @Test func realCompactProHasNothingToBruteForce() {
+        // On a real unencrypted archive the verifier reports "can't tell" (-1)
+        // for every candidate, so --brute-force stops instead of guessing
+        // forever or, worse, claiming a password works.
+        let bytes = realArchiveBytes()
+        #expect(verifyCPT(bytes, "password") == -1)
+        #expect(verifyCPT(bytes, "letmein") == -1)
+        #expect(verifyCPT(bytes, "") == -1)
+    }
+
+    @Test func realCompactProMemberVerifiesAfterReKey() {
+        // Compact Pro's cipher is unpublished and no encrypted sample survives,
+        // so take the genuine RLE member and re-key it the way Blue Box models
+        // the cipher (RC4 over the stored bytes): set its encryption bit and
+        // RC4-encrypt its data fork with a known password, leaving its stored
+        // CRC untouched.  The verifier must then RLE-expand the real 229-byte
+        // fork and reproduce the archive's own CRC-32 for the right password.
+        //
+        // Offsets into the genuine catalog (see realCompactProCatalogIsRead):
+        // the first file record's flags are a big-endian 16-bit field whose low
+        // byte is at 492; its stored data fork is bytes 8..<237.
+        let flagsLowByte = 492
+        let dataRange = 8..<237
+        let password = "swordfish"
+
+        var enc = realArchiveBytes()
+        enc[flagsLowByte] |= 1 // mark the member encrypted
+        enc.withUnsafeMutableBufferPointer { buf in
+            var st = rc4_state()
+            var key = Array(password.utf8)
+            rc4_init(&st, &key, key.count)
+            rc4_crypt(&st, buf.baseAddress! + dataRange.lowerBound, dataRange.count)
+        }
+
+        #expect(verifyCPT(enc, password) == 1)   // decrypt + RLE + CRC checks out
+        #expect(verifyCPT(enc, "wrong") == 0)     // a member was tested, none matched
+        #expect(verifyCPT(enc, "") == 0)          // the empty key never matches
+    }
+
     /// The search returns the password a (stubbed) verifier accepts, and stops
     /// without one when none matches, respecting cancellation.
     @Test func searchFindsAStubbedPassword() {
