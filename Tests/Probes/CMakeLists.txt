@@ -6,3 +6,5 @@ project(ClassicProbes C)
 add_subdirectory(MemRsrc)
 
 add_subdirectory(SFHooks)
+
+add_subdirectory(FPUCond)
