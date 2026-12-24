@@ -188,6 +188,14 @@ void machine_debug_registers(char *out, size_t n);
  * 68k) as one thread, stopped and driven through MacsBug, whose console it
  * is while attached.  wait: return once a client has attached. */
 bool machine_gdb_listen(int port, bool wait, char *err, size_t errlen);
+/* For the tests (gdbstub.c): the gdb target description for the program's
+ * processor (true: PowerPC, with the core, fpu and AltiVec features; false:
+ * 68k; caller frees), and the g/G register block read from and written to
+ * the live guest state, so the register layout is covered without a TCP
+ * client.  machine_gdb_registers_read's buffer must hold the whole block. */
+char *machine_gdb_target_description(bool ppc);
+void machine_gdb_registers_read(bool ppc, char *out);
+void machine_gdb_registers_write(bool ppc, const char *in);
 /* The clock held still (the debugger's stop), as a suspension holds it. */
 void machine_clock_hold(bool on);
 uint64_t machine_debugger_entries(void);

@@ -1643,6 +1643,21 @@ static void show_float_regs(void)
     }
 }
 
+/* The AltiVec vector registers, each its 16 bytes in the guest's order. */
+static void show_vec_regs(void)
+{
+    if (!cur_ppc() && !g_ppc_mode)
+        return;
+    ppc_cpu *c = &g_ppc;
+    out(" PowerPC vector  VSCR = %08X  VRSAVE = %08X%s\n", c->vscr, c->vrsave,
+        ppc_altivec ? "" : "  (the G3 has no AltiVec)");
+    for (int r = 0; r < 32; r++) {
+        const uint8_t *v = c->vr[r];
+        out("  V%-2d= %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X\n", r, v[0], v[1], v[2], v[3],
+            v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]);
+    }
+}
+
 /* One instruction's line; its length. */
 static uint32_t list_one(bool ppc, gaddr a, bool mark)
 {
@@ -2219,7 +2234,7 @@ static bool command_name(const char *s, size_t n)
     static const char *const known[] = { "g",  "gt", "t",  "so", "s",  "mr",  "ss",  "es",  "br",  "brc", "brd",
                                          "atb", "att", "athc", "atc", "atd", "atr", "atp", "dx",  "dm",  "dp",  "db",
                                          "dw", "dl", "sm", "sb", "sw", "sl", "f",  "fb",  "fw",  "fl",  "il",  "ip",
-                                         "id", "rd", "td", "tf", "sc", "sc6", "sc7", "hz",  "hx",  "hd",  "ht",  "hc",
+                                         "id", "rd", "td", "tf", "tv", "sc", "sc6", "sc7", "hz",  "hx",  "hd",  "ht",  "hc",
                                          "wh", "how", "help", "?", "ev" };
     for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
         if (strlen(known[i]) == n && !strncasecmp(s, known[i], n))
@@ -2678,6 +2693,7 @@ static const char *const help_text[] = {
     "Registers",
     "  RD / TD            the registers (TD: both processors)",
     "  TF                 the floating point registers",
+    "  TV                 the AltiVec vector registers",
     "  reg = expr         set a register: D0-D7 A0-A7 PC SP SR, R0-R31 LR CTR CR XER",
     "Heaps",
     "  HZ                 the heap zones",
@@ -2938,6 +2954,8 @@ static void command(char args[][160], int n, const char *rest)
         show_regs(IS("td"));
     } else if (IS("tf")) {
         show_float_regs();
+    } else if (IS("tv")) {
+        show_vec_regs();
     } else if (IS("sc") || IS("sc6") || IS("sc7")) {
         stack_crawl(IS("sc7"));
     } else if (IS("hz")) {

@@ -405,9 +405,29 @@ extension BlueBox {
             #expect(sc.contains("return 00012340"), "\(sc)")
         }
 
+        /// TV shows the AltiVec vector registers, with VSCR and VRSAVE,
+        /// the way RD shows the GPRs: each register's 16 bytes in the
+        /// guest's order.
+        @Test func theVectorRegistersAreShown() {
+            g_ppc_mode = true
+            defer { g_ppc_mode = false }
+            withUnsafeMutableBytes(of: &g_ppc.vr) { p in
+                for i in 0..<p.count { p[i] = 0 }
+                let b: [UInt8] = [0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04,
+                                  0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C]
+                for i in 0..<16 { p[2 * 16 + i] = b[i] }
+            }
+            g_ppc.vscr = 0x0001_0000
+            g_ppc.vrsave = 0x1234_5678
+            let tv = debugCommand("tv")
+            #expect(tv.contains("PowerPC vector  VSCR = 00010000  VRSAVE = 12345678"), "\(tv)")
+            #expect(tv.contains("V2 = DEADBEEF 01020304 05060708 090A0B0C"), "\(tv)")
+            #expect(tv.contains("V0 = 00000000 00000000 00000000 00000000"), "\(tv)")
+        }
+
         @Test func helpListsTheCommands() {
             let h = debugCommand("help")
-            for c in ["ATB", "BR addr", "SC7", "HD", "WH", "MR", "IL"] { #expect(h.contains(c)) }
+            for c in ["ATB", "BR addr", "SC7", "HD", "WH", "MR", "IL", "TV"] { #expect(h.contains(c)) }
         }
     }
 }

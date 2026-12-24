@@ -168,10 +168,23 @@ static uint64_t get_hex(const char **s, int digits)
 }
 
 /* PowerPC: r0-r31 (0-31), f0-f31 (32-63), pc 64, msr 65, cr 66, lr 67,
- * ctr 68, xer 69, fpscr 70.  68k: d0-d7 (0-7), a0-a7 (8-15), ps 16, pc 17. */
-static int nregs(void) { return ppc_target ? 71 : 18; }
-static int reg_bits(int r) { return ppc_target && r >= 32 && r < 64 ? 64 : 32; }
+ * ctr 68, xer 69, fpscr 70, then the AltiVec feature: vr0-vr31 (71-102,
+ * 128-bit), vscr 103, vrsave 104.  68k: d0-d7 (0-7), a0-a7 (8-15), ps 16,
+ * pc 17. */
+static int nregs(void) { return ppc_target ? 105 : 18; }
+static int reg_bits(int r)
+{
+    if (!ppc_target)
+        return 32;
+    if (r >= 32 && r < 64)
+        return 64; /* f0-f31 */
+    if (r >= 71 && r < 103)
+        return 128; /* vr0-vr31 */
+    return 32;
+}
 
+/* The scalar registers (not the 128-bit vr0-vr31, which emit_reg/store_reg
+ * read and write straight from the guest's byte array). */
 static uint64_t reg_value(int r)
 {
     if (ppc_target) {
@@ -187,7 +200,10 @@ static uint64_t reg_value(int r)
         case 67: return c->lr;
         case 68: return c->ctr;
         case 69: return c->xer;
-        default: return c->fpscr;
+        case 70: return c->fpscr;
+        case 103: return c->vscr;
+        case 104: return c->vrsave;
+        default: return 0;
         }
     }
     cpu68k *c = g_cpu;
@@ -214,6 +230,10 @@ static void set_reg(int r, uint64_t v)
             c->xer = (uint32_t)v;
         else if (r == 70)
             c->fpscr = (uint32_t)v;
+        else if (r == 103)
+            c->vscr = (uint32_t)v;
+        else if (r == 104)
+            c->vrsave = (uint32_t)v;
         return;
     }
     cpu68k *c = g_cpu;
@@ -227,17 +247,79 @@ static void set_reg(int r, uint64_t v)
         c->pc = (uint32_t)v;
 }
 
+/* One register as the g/p packet's hex, big-endian: a 128-bit vr0-vr31
+ * from the guest's 16 bytes (already in big-endian order), else the scalar
+ * value from reg_value. */
+static void emit_reg(char **o, int r)
+{
+    int bits = reg_bits(r);
+    if (bits == 128) {
+        const uint8_t *v = g_ppc.vr[r - 71];
+        for (int i = 0; i < 16; i++) {
+            *(*o)++ = hexd[v[i] >> 4];
+            *(*o)++ = hexd[v[i] & 15];
+        }
+    } else if (bits == 64) {
+        put64(o, reg_value(r));
+    } else {
+        put32(o, (uint32_t)reg_value(r));
+    }
+}
+
+/* One register from the G/P packet's hex at *s, advancing it. */
+static void store_reg(const char **s, int r)
+{
+    if (reg_bits(r) == 128) {
+        uint8_t *v = g_ppc.vr[r - 71];
+        for (int i = 0; i < 16 && hexval((*s)[0]) >= 0 && hexval((*s)[1]) >= 0; i++, *s += 2)
+            v[i] = (uint8_t)(hexval((*s)[0]) << 4 | hexval((*s)[1]));
+    } else {
+        set_reg(r, get_hex(s, reg_bits(r) / 4));
+    }
+}
+
+/* The whole register block, in regnum order, as the g packet's payload. */
+static void read_regs(char *o)
+{
+    for (int r = 0; r < nregs(); r++)
+        emit_reg(&o, r);
+    *o = 0;
+}
+
+/* The whole register block from the G packet's payload. */
+static void write_regs(const char *s)
+{
+    for (int r = 0; r < nregs() && *s; r++)
+        store_reg(&s, r);
+}
+
 static const char ppc_xml[] =
     "<?xml version=\"1.0\"?><!DOCTYPE target SYSTEM \"gdb-target.dtd\"><target version=\"1.0\">"
     "<architecture>powerpc:common</architecture><feature name=\"org.gnu.gdb.power.core\">"
-    "%s</feature><feature name=\"org.gnu.gdb.power.fpu\">%s</feature></target>";
+    "%s</feature><feature name=\"org.gnu.gdb.power.fpu\">%s</feature>"
+    "<feature name=\"org.gnu.gdb.power.altivec\">%s</feature></target>";
+
+/* gdb's standard AltiVec type: the 128-bit vec128 union over float/int
+ * views, as power-altivec.xml defines it. */
+static const char vec_types[] =
+    "<vector id=\"v4f\" type=\"ieee_single\" count=\"4\"/>"
+    "<vector id=\"v4i32\" type=\"int32\" count=\"4\"/>"
+    "<vector id=\"v8i16\" type=\"int16\" count=\"8\"/>"
+    "<vector id=\"v16i8\" type=\"int8\" count=\"16\"/>"
+    "<union id=\"vec128\">"
+    "<field name=\"uint128\" type=\"uint128\"/>"
+    "<field name=\"v4_float\" type=\"v4f\"/>"
+    "<field name=\"v4_int32\" type=\"v4i32\"/>"
+    "<field name=\"v8_int16\" type=\"v8i16\"/>"
+    "<field name=\"v16_int8\" type=\"v16i8\"/>"
+    "</union>";
 
 static char *target_xml(void)
 {
     char *x = bb_host_malloc(16384);
     if (!x)
         return NULL;
-    char core[8192] = "", fpu[4096] = "";
+    char core[8192] = "", fpu[4096] = "", vec[4096] = "";
     size_t k = 0;
     if (ppc_target) {
         for (int i = 0; i < 32; i++)
@@ -256,7 +338,15 @@ static char *target_xml(void)
                                   "<reg name=\"f%d\" bitsize=\"64\" type=\"ieee_double\" regnum=\"%d\" group=\"float\"/>",
                                   i, 32 + i);
         snprintf(fpu + f, sizeof fpu - f, "<reg name=\"fpscr\" bitsize=\"32\" type=\"uint32\" regnum=\"70\" group=\"float\"/>");
-        snprintf(x, 16384, ppc_xml, core, fpu);
+        size_t g = (size_t)snprintf(vec, sizeof vec, "%s", vec_types);
+        for (int i = 0; i < 32; i++)
+            g += (size_t)snprintf(vec + g, sizeof vec - g,
+                                  "<reg name=\"vr%d\" bitsize=\"128\" type=\"vec128\" regnum=\"%d\" group=\"vector\"/>", i,
+                                  71 + i);
+        snprintf(vec + g, sizeof vec - g,
+                 "<reg name=\"vscr\" bitsize=\"32\" type=\"uint32\" regnum=\"103\" group=\"vector\"/>"
+                 "<reg name=\"vrsave\" bitsize=\"32\" type=\"uint32\" regnum=\"104\" group=\"vector\"/>");
+        snprintf(x, 16384, ppc_xml, core, fpu, vec);
         return x;
     }
     for (int i = 0; i < 16; i++) {
@@ -294,8 +384,15 @@ static void register_info(int r, char *o, size_t n)
             set = "Floating Point Registers";
             fmt = "float";
             enc = "ieee754";
-        } else
+        } else if (r < 71)
             snprintf(name, sizeof name, "%s", spr[r - 64]);
+        else if (r < 103) {
+            snprintf(name, sizeof name, "vr%d", r - 71);
+            set = "Vector Registers";
+            fmt = "vector-uint8";
+            enc = "vector";
+        } else
+            snprintf(name, sizeof name, "%s", r == 103 ? "vscr" : "vrsave");
         generic = r == 1 ? "generic:sp;" : r == 64 ? "generic:pc;" : r == 67 ? "generic:ra;" : r == 66 ? "generic:flags;" : "";
         if (r == 3)
             generic = "generic:arg1;";
@@ -437,18 +534,10 @@ static void session(void)
         } else if (!strncmp(p, "qThreadStopInfo", 15)) {
             stop_reply();
         } else if (p[0] == 'g') {
-            char *o = out;
-            for (int r = 0; r < nregs(); r++)
-                if (reg_bits(r) == 64)
-                    put64(&o, reg_value(r));
-                else
-                    put32(&o, (uint32_t)reg_value(r));
-            *o = 0;
+            read_regs(out);
             reply(out);
         } else if (p[0] == 'G') {
-            const char *s = p + 1;
-            for (int r = 0; r < nregs() && *s; r++)
-                set_reg(r, get_hex(&s, reg_bits(r) / 4));
+            write_regs(p + 1);
             reply("OK");
         } else if (p[0] == 'p') {
             int r = (int)strtol(p + 1, NULL, 16);
@@ -456,10 +545,7 @@ static void session(void)
                 reply("E45");
             } else {
                 char *o = out;
-                if (reg_bits(r) == 64)
-                    put64(&o, reg_value(r));
-                else
-                    put32(&o, (uint32_t)reg_value(r));
+                emit_reg(&o, r);
                 *o = 0;
                 reply(out);
             }
@@ -468,7 +554,7 @@ static void session(void)
             int r = (int)strtol(s, (char **)&s, 16);
             if (*s == '=' && r < nregs()) {
                 s++;
-                set_reg(r, get_hex(&s, reg_bits(r) / 4));
+                store_reg(&s, r);
                 reply("OK");
             } else {
                 reply("E45");
@@ -556,6 +642,28 @@ static void *serve(void *arg)
     }
     close(listener);
     return NULL;
+}
+
+/* For the unit tests, with no TCP client: the target description for the
+ * program's processor (caller frees), and the g/G register block read from
+ * and written to the live guest state, so the register layout — the
+ * AltiVec feature included — is covered directly. */
+char *machine_gdb_target_description(bool ppc)
+{
+    ppc_target = ppc;
+    return target_xml();
+}
+
+void machine_gdb_registers_read(bool ppc, char *out)
+{
+    ppc_target = ppc;
+    read_regs(out);
+}
+
+void machine_gdb_registers_write(bool ppc, const char *in)
+{
+    ppc_target = ppc;
+    write_regs(in);
 }
 
 bool machine_gdb_listen(int port, bool wait, char *err, size_t errlen)
