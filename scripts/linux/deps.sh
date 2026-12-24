@@ -137,6 +137,23 @@ archives='
 	unar
 '
 
+# The host video and sound decoders (hostvideo_gst.c): GStreamer 1.0's
+# headers and libraries to build (gstreamer-1.0, gstreamer-app-1.0 and
+# gstreamer-video-1.0 from the -dev packages), and the decoding plugins to
+# run with -- the base set (appsrc, appsink, decodebin, videoconvert,
+# audioconvert, jpegdec), good and bad (parsers), and libav's avdec_*, which
+# decode H.264, MPEG-4, H.263, MP3 and AAC, the codecs QuickTime leans on
+# that Blue Box has none of its own for.  Which codecs are claimed at run
+# time follows which of these decoders are installed (hostvideo_supported).
+video='
+	libgstreamer1.0-dev
+	libgstreamer-plugins-base1.0-dev
+	gstreamer1.0-plugins-base
+	gstreamer1.0-plugins-good
+	gstreamer1.0-plugins-bad
+	gstreamer1.0-libav
+'
+
 # The CI's checks: scripts/state-map.py (python3, and dwarfdump from LLVM,
 # put on the PATH by that name below; the toolchain's own LLVM has no
 # dwarfdump), checking what `bluebox install` writes, and the shells that
@@ -151,7 +168,7 @@ ci='
 	fish
 '
 
-all="$core $gtk $sound $speech $print $music $archives"
+all="$core $gtk $sound $speech $print $music $archives $video"
 case ${1:-} in
 --ci) all="$all $ci" ;;
 '') ;;

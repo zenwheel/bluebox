@@ -48,6 +48,8 @@ depends=(
 	'mesa'           # the EGL driver (and llvmpipe) behind libglvnd
 	'libjpeg-turbo'  # QuickTime's Photo-JPEG and Motion JPEG (hostjpeg.c)
 	'libpng'         # PNG read and written: translation, export, backdrops (hostimage_linux.c)
+	'gstreamer'          # libgstreamer: the host video and sound decoders (hostvideo_gst.c)
+	'gst-plugins-base-libs'  # libgstapp, libgstvideo: appsrc, appsink and the frame format (the same)
 	'cairo'          # printed pages drawn into PDF
 	'fontconfig'     # the LaserWriter fonts' clones found for printing
 	'libcups'        # jobs sent to the host's printers
@@ -63,11 +65,14 @@ optdepends=(
 	'gsfonts: the URW clones of the LaserWriter 35 fonts (Times, Helvetica...) for printing'
 	'unarchiver: StuffIt, Compact Pro, BinHex and other archives (unar)'
 	'lzfse: .dmg images compressed with LZFSE (liblzfse.so, opened when one is imported)'
-	'vlc: QuickTime codecs Blue Box has none of its own for (libvlc)'
+	'vlc: QuickTime codecs Blue Box has none of its own for (libvlc), where GStreamer has no plugin for one'
+	"gst-plugins-base: GStreamer's core decoding elements (appsrc, appsink, decodebin, videoconvert); without them no QuickTime codec is decoded on the host"
+	'gst-plugins-good: the JPEG decoder for Motion JPEG, and parsers (hostvideo_gst.c)'
+	'gst-libav: FFmpeg-backed decoders for H.264, MPEG-4, H.263, MP3 and AAC (avdec_*); which codecs are claimed follows which are installed'
 	"cups: the Chooser's host printers (lp, lpstat)"
 	"avahi: the Chooser's AirPrint printers, found by Bonjour (libdns_sd.so.1, opened when it looks)"
 	'nss-mdns: AirPrint printers reached by their .local names'
-	"gst-plugins-bad: GStreamer elements WebKitGTK looks for at every page Get Software loads (fakevideosink, the WebVTT encoder)"
+	"gst-plugins-bad: elements WebKitGTK looks for at every page Get Software loads (fakevideosink, the WebVTT encoder), and parsers for the host video decoders (hostvideo_gst.c)"
 	'poppler: raster pages for `bluebox airprint print FILE` to a printer that takes no PDF (pdftoppm)'
 	'xscreensaver: After Dark modules as an xscreensaver hack (bluebox-afterdark)'
 )

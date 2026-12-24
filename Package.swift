@@ -61,6 +61,20 @@ let gtk4: (cflags: [String], libraries: [String]) = (
      "webkitgtk-6.0", "soup-3.0", "javascriptcoregtk-6.0"]
 )
 
+/// GStreamer 1.0's headers and libraries for the host video and sound
+/// decoders on Linux (hostvideo_gst.c), as `pkg-config --cflags --libs
+/// gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0` gives them on Debian
+/// and Ubuntu (either architecture), Fedora and Arch; GLib comes with them.
+/// -isystem keeps the headers' own warnings out of the warning-free build.
+/// The decoding plugins (base, good, bad, libav) are run-time dependencies
+/// of the packages (packaging/debian/control, packaging/arch/PKGBUILD).
+let gstreamer: (cflags: [String], libraries: [String]) = (
+    ["/usr/include/gstreamer-1.0", "/usr/include/glib-2.0",
+     "/usr/lib/aarch64-linux-gnu/glib-2.0/include", "/usr/lib/x86_64-linux-gnu/glib-2.0/include",
+     "/usr/lib64/glib-2.0/include", "/usr/lib/glib-2.0/include"].flatMap { ["-isystem", $0] },
+    ["gstreamer-1.0", "gstapp-1.0", "gstvideo-1.0", "gobject-2.0", "glib-2.0"]
+)
+
 let package = Package(
     name: "bluebox",
     platforms: [.macOS(.v13)],
@@ -125,7 +139,8 @@ let package = Package(
         // SGI's polygon tessellator, for GLU (glu.c): this target alone is SGI Free Software License B 2.0.
         .target(name: "GLUTess", exclude: ["README.md", "LICENSE.FreeB", "priorityq-heap.c"],
                 cSettings: [.headerSearchPath("."), .define("_DEFAULT_SOURCE", .when(platforms: [.linux]))]),
-        .target(name: "Toolbox", dependencies: ["CCore", "CPU68K", "CPUPPC", "ForkStore", "MACE", "FFDecoders", "GLUTess"], cSettings: warnings,
+        .target(name: "Toolbox", dependencies: ["CCore", "CPU68K", "CPUPPC", "ForkStore", "MACE", "FFDecoders", "GLUTess"],
+                cSettings: warnings + [.unsafeFlags(gstreamer.cflags, .when(platforms: [.linux]))],
                 linkerSettings: [.linkedLibrary("resolv"), // the resolver: Open Transport's DNS queries
                                  // Unicode character properties (os9left_text.c): the host's ICU
                                  .linkedLibrary("icucore", .when(platforms: [.macOS])),
@@ -146,6 +161,9 @@ let package = Package(
                                  .linkedLibrary("jpeg", .when(platforms: [.linux])),
                                  // and PNG, the host's still images on Linux (hostimage_linux.c)
                                  .linkedLibrary("png", .when(platforms: [.linux])),
+                                 // QuickTime's video and sound codecs Blue Box has none of its own
+                                 // for, on GStreamer on Linux (hostvideo_gst.c; VideoToolbox etc. below on macOS)
+                                 ] + gstreamer.libraries.map { .linkedLibrary($0, .when(platforms: [.linux])) } + [
                                  // The screen shown by the GPU (present_metal.m)
                                  .linkedFramework("QuartzCore", .when(platforms: [.macOS])),
                                  .linkedFramework("Foundation", .when(platforms: [.macOS])),
