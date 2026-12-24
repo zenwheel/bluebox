@@ -2309,6 +2309,8 @@ static int32_t da_menu_choice(int32_t r)
     return 0;
 }
 
+static void levels_transient(menu_level *lv, int depth);
+
 int32_t tb_MenuSelect(uint32_t p)
 {
     da_edit_menu_update(); /* a desk accessory in front has an Edit menu */
@@ -2329,6 +2331,7 @@ int32_t tb_MenuSelect(uint32_t p)
     menu_level lv[MAX_LEVELS];
     int depth = 0;
     int32_t result = 0;
+    bool transient_up = false; /* a rootless host shows the menu over its windows */
     do {
         uint32_t m = ev_mouse_global();
         int16_t h = pt_h(m), v = pt_v(m);
@@ -2404,12 +2407,25 @@ int32_t tb_MenuSelect(uint32_t p)
         }
         if (depth)
             levels_track(lv, &depth, m);
+        /* A rootless host draws its windows apart from the screen the menu
+         * is on, so it is told the open menu's area to show over them, as a
+         * pop-up menu's is; without it a window in front drew over the menu
+         * (its title bar showing through the menu's top item). */
+        if (depth) {
+            levels_transient(lv, depth);
+            transient_up = true;
+        } else if (transient_up) {
+            display_set_transient(false, 0, 0, 0, 0);
+            transient_up = false;
+        }
         if (rd32(LM_MenuHook)) /* called on every pass while the menu is tracked */
             hook_call(rd32(LM_MenuHook), 0, 0, g_cpu->a[7]);
         if (!ev_still_down())
             break;
         ev_wait_tick();
     } while (1);
+    if (transient_up)
+        display_set_transient(false, 0, 0, 0, 0);
     if (open >= 0) {
         result = levels_choice(lv, depth);
         levels_close(lv, &depth, 0);
