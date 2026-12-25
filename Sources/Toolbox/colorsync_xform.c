@@ -573,6 +573,354 @@ static void mab_eval(const mab *m, const double *in, double *out)
     lut_decode(m->out_space, false, y, out, m->out);
 }
 
+/* ---- Multi-process elements (ICC.1:2010, 10.14: the 'mpet' type) ----
+ *
+ * The DToBn 'D2Bn' and BToDn 'B2Dn' tags (n the rendering intent, 3 for
+ * absolute colorimetric) carry a multiProcessElementsType, a higher
+ * precision form that takes precedence over AToBn/BToAn when present.  The
+ * tag is the signature, a reserved word, the input and output channels
+ * (words), the number of elements (a long) and that many offset/size pairs
+ * from the tag's start.  Each element is a curve set 'cvst' (one segmented
+ * curve a channel), a matrix 'matf' (output-by-input float32s then the
+ * output offsets), a CLUT 'clut' (sixteen grid points, then float32
+ * points) or a bracket marker 'bACS'/'eACS' (an identity).  All values are
+ * big-endian float32.  The connection space is as a float: L* over 100,
+ * a* and b* +128 over 255; XYZ as it is (1.0 the white). */
+
+enum { MPE_MAX = 8, MPE_SEG = 8 };
+enum { MPE_CURVES = 1, MPE_MATRIX, MPE_CLUT, MPE_IDENTITY };
+enum { SEG_FORMULA, SEG_SAMPLED };
+
+static double f32be(const uint8_t *p)
+{
+    uint32_t u = cs_be32(p);
+    float f;
+    memcpy(&f, &u, 4);
+    return (double)f;
+}
+
+/* One segment of a segmented curve 'curf', over its input range. */
+typedef struct {
+    int kind;
+    int ftype;           /* a formula segment's function type (0..2) */
+    double p[5];         /* its parameters */
+    const uint8_t *samp; /* a sampled segment's float32 values */
+    uint32_t nsamp;
+    double x0, x1;       /* the segment's input range */
+} mseg;
+
+typedef struct {
+    int nseg;
+    mseg seg[MPE_SEG];
+} mcurve;
+
+typedef struct {
+    int kind;
+    int in, out;
+    mcurve curve[CS_MAX_CHANNELS]; /* a curve set's */
+    const uint8_t *mat;            /* a matrix's out*in values, then out offsets */
+    uint8_t grid[16];              /* a CLUT's grid points a dimension */
+    const uint8_t *clut;           /* its float32 points */
+} mpe;
+
+typedef struct {
+    int in, out, n;
+    mpe e[MPE_MAX];
+    uint32_t in_space, out_space;
+} mpet;
+
+static void mpet_encode(uint32_t space, const double *v, double *n, int count)
+{
+    if (space == SIG_LAB && count >= 3) {
+        n[0] = v[0] / 100;
+        n[1] = (v[1] + 128) / 255;
+        n[2] = (v[2] + 128) / 255;
+        for (int i = 3; i < count; i++)
+            n[i] = v[i];
+    } else /* XYZ as it is, device channels as they are */
+        for (int i = 0; i < count; i++)
+            n[i] = v[i];
+}
+
+static void mpet_decode(uint32_t space, const double *n, double *v, int count)
+{
+    if (space == SIG_LAB && count >= 3) {
+        v[0] = n[0] * 100;
+        v[1] = n[1] * 255 - 128;
+        v[2] = n[2] * 255 - 128;
+        for (int i = 3; i < count; i++)
+            v[i] = n[i];
+    } else
+        for (int i = 0; i < count; i++)
+            v[i] = n[i];
+}
+
+/* The bytes a curve segment at `off` takes, or 0 for a bad one. */
+static uint32_t seg_size(cs_blob t, uint32_t off)
+{
+    if (off > t.n || t.n - off < 12)
+        return 0;
+    uint32_t sig = cs_be32(t.p + off);
+    if (sig == CS_SIG('p', 'a', 'r', 'f')) {
+        uint16_t ft = cs_be16(t.p + off + 8);
+        if (ft > 2)
+            return 0;
+        return 12 + 4u * (ft == 0 ? 4 : 5);
+    }
+    if (sig == CS_SIG('s', 'a', 'm', 'f')) {
+        uint32_t cnt = cs_be32(t.p + off + 8);
+        if (cnt < 1 || cnt > (t.n - off - 12) / 4)
+            return 0;
+        return 12 + 4u * cnt;
+    }
+    return 0;
+}
+
+static bool curf_parse(cs_blob t, uint32_t off, mcurve *c)
+{
+    if (off > t.n || t.n - off < 12 || cs_be32(t.p + off) != CS_SIG('c', 'u', 'r', 'f'))
+        return false;
+    uint32_t nseg = cs_be16(t.p + off + 8);
+    if (nseg < 1 || nseg > MPE_SEG)
+        return false;
+    uint32_t brk_at = off + 12, seg_at = brk_at + 4 * (nseg - 1);
+    if (seg_at > t.n)
+        return false;
+    double brk[MPE_SEG];
+    for (uint32_t i = 0; i + 1 < nseg; i++)
+        brk[i] = f32be(t.p + brk_at + 4 * i);
+    c->nseg = (int)nseg;
+    uint32_t p = seg_at;
+    for (uint32_t i = 0; i < nseg; i++) {
+        uint32_t sz = seg_size(t, p);
+        if (!sz || sz > t.n - p)
+            return false;
+        mseg *s = &c->seg[i];
+        memset(s, 0, sizeof *s);
+        s->x0 = i == 0 ? 0.0 : brk[i - 1];
+        s->x1 = i == nseg - 1 ? 1.0 : brk[i];
+        if (cs_be32(t.p + p) == CS_SIG('p', 'a', 'r', 'f')) {
+            s->kind = SEG_FORMULA;
+            s->ftype = cs_be16(t.p + p + 8);
+            int np = s->ftype == 0 ? 4 : 5;
+            for (int k = 0; k < np; k++)
+                s->p[k] = f32be(t.p + p + 12 + 4 * k);
+        } else {
+            s->kind = SEG_SAMPLED;
+            s->nsamp = cs_be32(t.p + p + 8);
+            s->samp = t.p + p + 12;
+        }
+        p += sz;
+    }
+    return true;
+}
+
+static uint32_t curf_size(cs_blob t, uint32_t off)
+{
+    if (off > t.n || t.n - off < 12 || cs_be32(t.p + off) != CS_SIG('c', 'u', 'r', 'f'))
+        return 0;
+    uint32_t nseg = cs_be16(t.p + off + 8);
+    if (nseg < 1 || nseg > MPE_SEG)
+        return 0;
+    uint32_t p = off + 12 + 4 * (nseg - 1);
+    for (uint32_t i = 0; i < nseg; i++) {
+        uint32_t s = seg_size(t, p);
+        if (!s || s > t.n - p)
+            return 0;
+        p += s;
+    }
+    return p - off;
+}
+
+static double mseg_eval(const mseg *s, double x)
+{
+    if (s->kind == SEG_SAMPLED) {
+        if (s->nsamp == 1)
+            return f32be(s->samp);
+        double span = s->x1 - s->x0;
+        double pos = span > 0 ? (x - s->x0) / span * (s->nsamp - 1) : 0;
+        if (pos <= 0)
+            return f32be(s->samp);
+        if (pos >= s->nsamp - 1)
+            return f32be(s->samp + 4 * (s->nsamp - 1));
+        uint32_t i = (uint32_t)pos;
+        double f = pos - i;
+        return f32be(s->samp + 4 * i) * (1 - f) + f32be(s->samp + 4 * (i + 1)) * f;
+    }
+    const double *p = s->p;
+    switch (s->ftype) {
+    case 0: return safe_pow(p[1] * x + p[2], p[0]) + p[3];
+    case 1: {
+        double v = p[2] * safe_pow(x, p[0]) + p[3];
+        return p[1] * (v > 0 ? log10(v) : 0) + p[4];
+    }
+    case 2: return p[0] * (p[1] > 0 ? pow(p[1], p[2] * x + p[3]) : 0) + p[4];
+    }
+    return x;
+}
+
+static double mcurve_eval(const mcurve *c, double x)
+{
+    x = clamp01(x);
+    int i = 0;
+    while (i < c->nseg - 1 && x > c->seg[i].x1)
+        i++;
+    return mseg_eval(&c->seg[i], x);
+}
+
+/* The CLUT at x (its 0..1), interpolated between the 2^n points around. */
+static void mpe_clut(const mpe *e, const double *x, double *y)
+{
+    int n = e->in, o = e->out, base[16];
+    double fr[16];
+    uint32_t stride[16];
+    for (int k = 0; k < n; k++) {
+        int g = e->grid[k];
+        double p = clamp01(x[k]) * (g - 1);
+        int i = (int)p;
+        if (i > g - 2)
+            i = g >= 2 ? g - 2 : 0;
+        base[k] = i;
+        fr[k] = g >= 2 ? p - i : 0;
+    }
+    stride[n - 1] = (uint32_t)o;
+    for (int k = n - 2; k >= 0; k--)
+        stride[k] = stride[k + 1] * e->grid[k + 1];
+    for (int c = 0; c < o; c++)
+        y[c] = 0;
+    for (uint32_t corner = 0; corner < (1u << n); corner++) {
+        double w = 1;
+        uint32_t idx = 0;
+        for (int k = 0; k < n && w != 0; k++) {
+            int bit = (int)(corner >> (n - 1 - k)) & 1;
+            w *= bit ? fr[k] : 1 - fr[k];
+            idx += (uint32_t)(base[k] + bit) * stride[k];
+        }
+        if (w == 0)
+            continue;
+        for (int c = 0; c < o; c++)
+            y[c] += w * f32be(e->clut + 4 * (idx + (uint32_t)c));
+    }
+}
+
+static void mpe_eval(const mpe *e, const double *in, double *out)
+{
+    switch (e->kind) {
+    case MPE_CURVES:
+        for (int c = 0; c < e->in; c++)
+            out[c] = mcurve_eval(&e->curve[c], in[c]);
+        break;
+    case MPE_MATRIX:
+        for (int i = 0; i < e->out; i++) {
+            double s = f32be(e->mat + 4 * ((uint32_t)e->out * e->in + i)); /* the offset */
+            for (int j = 0; j < e->in; j++)
+                s += f32be(e->mat + 4 * ((uint32_t)i * e->in + j)) * in[j];
+            out[i] = s;
+        }
+        break;
+    case MPE_CLUT:
+        mpe_clut(e, in, out);
+        break;
+    default: /* a bracket marker: the channels unchanged */
+        memcpy(out, in, (size_t)e->in * sizeof *out);
+    }
+}
+
+static bool mpe_parse(cs_blob t, uint32_t off, uint32_t size, int cur_in, mpe *e)
+{
+    memset(e, 0, sizeof *e);
+    if (off > t.n || size < 12 || size > t.n - off)
+        return false;
+    uint32_t sig = cs_be32(t.p + off);
+    int in = cs_be16(t.p + off + 8), out = cs_be16(t.p + off + 10);
+    if (in < 1 || in > CS_MAX_CHANNELS || out < 1 || out > CS_MAX_CHANNELS || in != cur_in)
+        return false;
+    e->in = in, e->out = out;
+    if (sig == CS_SIG('c', 'v', 's', 't')) {
+        if (in != out)
+            return false;
+        e->kind = MPE_CURVES;
+        uint32_t p = off + 12;
+        for (int c = 0; c < in; c++) {
+            uint32_t cs = curf_size(t, p);
+            if (!cs || p - off > size || size - (p - off) < cs)
+                return false;
+            if (!curf_parse(t, p, &e->curve[c]))
+                return false;
+            p += (cs + 3) & ~3u;
+        }
+        return true;
+    }
+    if (sig == CS_SIG('m', 'a', 't', 'f')) {
+        e->kind = MPE_MATRIX;
+        uint64_t need = 4ull * ((uint64_t)out * in + out);
+        if (12 + need > size)
+            return false;
+        e->mat = t.p + off + 12;
+        return true;
+    }
+    if (sig == CS_SIG('c', 'l', 'u', 't')) {
+        if (in > 8 || size < 28)
+            return false;
+        e->kind = MPE_CLUT;
+        memcpy(e->grid, t.p + off + 12, 16);
+        uint64_t pts = 1;
+        for (int i = 0; i < in; i++) {
+            if (e->grid[i] < 1)
+                return false;
+            pts *= e->grid[i];
+        }
+        if (28 + pts * (uint64_t)out * 4 > size)
+            return false;
+        e->clut = t.p + off + 28;
+        return true;
+    }
+    if (sig == CS_SIG('b', 'A', 'C', 'S') || sig == CS_SIG('e', 'A', 'C', 'S')) {
+        if (in != out)
+            return false;
+        e->kind = MPE_IDENTITY;
+        return true;
+    }
+    return false;
+}
+
+static bool mpet_parse(cs_blob t, uint32_t in_space, uint32_t out_space, mpet *m)
+{
+    memset(m, 0, sizeof *m);
+    if (t.n < 16 || cs_be32(t.p) != CS_SIG('m', 'p', 'e', 't'))
+        return false;
+    int p = cs_be16(t.p + 8), q = cs_be16(t.p + 10);
+    uint32_t n = cs_be32(t.p + 12);
+    if (p < 1 || p > CS_MAX_CHANNELS || q < 1 || q > CS_MAX_CHANNELS || n < 1 || n > MPE_MAX)
+        return false;
+    if (16 + 8ull * n > t.n)
+        return false;
+    int cur = p;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t off = cs_be32(t.p + 16 + 8 * i), size = cs_be32(t.p + 16 + 8 * i + 4);
+        if (!mpe_parse(t, off, size, cur, &m->e[i]))
+            return false;
+        cur = m->e[i].out;
+    }
+    if (cur != q)
+        return false;
+    m->in = p, m->out = q, m->n = (int)n, m->in_space = in_space, m->out_space = out_space;
+    return true;
+}
+
+static void mpet_eval(const mpet *m, const double *in, double *out)
+{
+    double a[CS_MAX_CHANNELS], b[CS_MAX_CHANNELS];
+    mpet_encode(m->in_space, in, a, m->in);
+    int cur = m->in;
+    for (int i = 0; i < m->n; i++) {
+        mpe_eval(&m->e[i], a, b);
+        cur = m->e[i].out;
+        memcpy(a, b, (size_t)cur * sizeof *a);
+    }
+    mpet_decode(m->out_space, a, out, m->out);
+}
+
 /* ---- Color space conversions ---- */
 
 static double lab_f(double t)
@@ -827,7 +1175,8 @@ void cs_naive_convert(uint32_t from, const double *in, uint32_t to, double *out)
 
 /* ---- Transforms ---- */
 
-enum { ST_MATRIX, ST_GRAY, ST_LUT, ST_MAB, ST_PCS };
+enum { ST_MATRIX, ST_GRAY, ST_LUT, ST_MAB, ST_MPET, ST_PCS };
+enum { CS_INTENT_ABSOLUTE = 3 }; /* cmAbsoluteColorimetric */
 
 typedef struct {
     int kind;
@@ -838,6 +1187,9 @@ typedef struct {
     curve trc[3];
     lut table;
     mab mtable;      /* ST_MAB's */
+    mpet mptable;    /* ST_MPET's */
+    bool absolute;   /* scale the PCS to/from the media white (absolute colorimetric) */
+    double white[3]; /* its media white point */
     bool gamut;      /* the last stage: its 'gamt' table, when it has one */
     bool gamut_mab;  /* (an ICC 4 one) */
     lut gamt;
@@ -903,6 +1255,28 @@ static bool table_for(cs_blob b, bool a2b, uint32_t intent, cs_blob *t)
     return cs_blob_tag(b, base, t);
 }
 
+/* The DToB (device to PCS) or BToD table for an intent, or the base one;
+ * the intent-3 ones (D2B3/B2D3) are absolute colorimetric.  ICC 4's higher
+ * precision tables, which take precedence over A2B/B2A. */
+static bool mpet_table_for(cs_blob b, bool to_pcs, uint32_t intent, cs_blob *t, bool *is_abs)
+{
+    uint32_t base = to_pcs ? CS_SIG('D', '2', 'B', '0') : CS_SIG('B', '2', 'D', '0');
+    *is_abs = false;
+    if (intent <= 3 && cs_blob_tag(b, base + intent, t)) {
+        *is_abs = intent == CS_INTENT_ABSOLUTE;
+        return true;
+    }
+    return cs_blob_tag(b, base, t);
+}
+
+/* The media white point ('wtpt'), or D50 when there is none. */
+static void stage_white(cs_blob b, stage *s)
+{
+    for (int i = 0; i < 3; i++)
+        s->white[i] = cs_d50[i];
+    read_xyz(b, CS_SIG('w', 't', 'p', 't'), s->white);
+}
+
 /* One stage: the profile used toward the PCS or from it. */
 static bool stage_make(cs_blob b, bool to_pcs, uint32_t intent, stage *s)
 {
@@ -913,6 +1287,12 @@ static bool stage_make(cs_blob b, bool to_pcs, uint32_t intent, stage *s)
     s->to_pcs = to_pcs;
     s->space = space;
     s->pcs = pcs;
+    /* Absolute colorimetric scales a device profile's colors to its media
+     * white; the intent-3 mpet tables carry it instead.  Not for device
+     * links or abstract profiles, which work in the PCS. */
+    bool want_abs = intent == CS_INTENT_ABSOLUTE && cls != CS_SIG('l', 'i', 'n', 'k') &&
+                    cls != CS_SIG('a', 'b', 's', 't');
+    stage_white(b, s);
     if (cls == CS_SIG('l', 'i', 'n', 'k')) { /* device link: its own A2B0 only */
         cs_blob t;
         if (!to_pcs || !cs_blob_tag(b, CS_SIG('A', '2', 'B', '0'), &t))
@@ -926,6 +1306,21 @@ static bool stage_make(cs_blob b, bool to_pcs, uint32_t intent, stage *s)
         return true;
     }
     cs_blob t;
+    bool mpet_abs;
+    if ((cls == CS_SIG('a', 'b', 's', 't') ? false : mpet_table_for(b, to_pcs, intent, &t, &mpet_abs))) {
+        uint32_t tin = to_pcs ? space : pcs, tout = to_pcs ? pcs : space;
+        if (mpet_parse(t, tin, tout, &s->mptable)) {
+            s->kind = ST_MPET;
+            s->absolute = want_abs && !mpet_abs;
+            if (!to_pcs && cs_blob_tag(b, CS_SIG('g', 'a', 'm', 't'), &t)) {
+                if (lut_parse(t, pcs, CS_SIG('G', 'R', 'A', 'Y'), &s->gamt))
+                    s->gamut = s->gamt.out == 1;
+                else if (mab_parse(t, pcs, CS_SIG('G', 'R', 'A', 'Y'), &s->mgamt))
+                    s->gamut = s->gamut_mab = s->mgamt.out == 1;
+            }
+            return true;
+        }
+    }
     if (table_for(b, to_pcs, intent, &t)) {
         uint32_t tin = to_pcs ? space : pcs, tout = to_pcs ? pcs : space;
         bool ok = false;
@@ -934,6 +1329,7 @@ static bool stage_make(cs_blob b, bool to_pcs, uint32_t intent, stage *s)
         else if (mab_parse(t, tin, tout, &s->mtable))
             s->kind = ST_MAB, ok = true;
         if (ok) {
+            s->absolute = want_abs;
             if (!to_pcs && cs_blob_tag(b, CS_SIG('g', 'a', 'm', 't'), &t)) {
                 if (lut_parse(t, pcs, CS_SIG('G', 'R', 'A', 'Y'), &s->gamt))
                     s->gamut = s->gamt.out == 1;
@@ -948,6 +1344,7 @@ static bool stage_make(cs_blob b, bool to_pcs, uint32_t intent, stage *s)
     if (space == SIG_RGB && matrix_parse(b, s)) {
         s->kind = ST_MATRIX;
         s->pcs = SIG_XYZ;
+        s->absolute = want_abs;
         if (!to_pcs)
             for (int i = 0; i < 3; i++)
                 if (!curve_prepare_inverse(&s->trc[i]))
@@ -957,6 +1354,7 @@ static bool stage_make(cs_blob b, bool to_pcs, uint32_t intent, stage *s)
     if (space == SIG_GRAY && cs_blob_tag(b, CS_SIG('k', 'T', 'R', 'C'), &t) && curve_parse(t, &s->trc[0])) {
         s->kind = ST_GRAY;
         s->pcs = SIG_XYZ;
+        s->absolute = want_abs;
         return to_pcs || curve_prepare_inverse(&s->trc[0]);
     }
     if (is_pcs(space)) { /* a profile of a connection space itself */
@@ -1047,6 +1445,27 @@ bool cs_xform_checks_gamut(const cs_xform *x)
     return !s->to_pcs && (s->kind == ST_MATRIX || s->kind == ST_GRAY || s->gamut);
 }
 
+/* The PCS value scaled to (or back from) absolute colorimetric, in XYZ:
+ * by the ratio of the media white point to the PCS white (D50), so each
+ * end's white keeps its measured color rather than mapping to the PCS's. */
+static void absolute_scale(double *pcs, uint32_t space, const double *white, bool to_abs)
+{
+    double xyz[3];
+    if (space == SIG_LAB)
+        cs_lab_to_xyz(pcs, cs_d50, xyz);
+    else
+        memcpy(xyz, pcs, sizeof xyz);
+    for (int i = 0; i < 3; i++) {
+        double f = cs_d50[i] != 0 ? white[i] / cs_d50[i] : 1;
+        if (f != 0)
+            xyz[i] *= to_abs ? f : 1 / f;
+    }
+    if (space == SIG_LAB)
+        cs_xyz_to_lab(xyz, cs_d50, pcs);
+    else
+        memcpy(pcs, xyz, sizeof xyz);
+}
+
 bool cs_xform_run(const cs_xform *x, const double *in, double *out)
 {
     double v[CS_MAX_CHANNELS], w[CS_MAX_CHANNELS];
@@ -1064,6 +1483,8 @@ bool cs_xform_run(const cs_xform *x, const double *in, double *out)
             pcs_convert(cur, v, want, w);
             memcpy(v, w, 3 * sizeof *v);
         }
+        if (!s->to_pcs && s->absolute) /* the incoming PCS is absolute */
+            absolute_scale(v, s->pcs, s->white, false);
         switch (s->kind) {
         case ST_MATRIX:
             if (s->to_pcs) {
@@ -1094,6 +1515,7 @@ bool cs_xform_run(const cs_xform *x, const double *in, double *out)
             break;
         case ST_LUT:
         case ST_MAB:
+        case ST_MPET:
             if (s->gamut) {
                 double g;
                 if (s->gamut_mab)
@@ -1105,6 +1527,8 @@ bool cs_xform_run(const cs_xform *x, const double *in, double *out)
             }
             if (s->kind == ST_MAB)
                 mab_eval(&s->mtable, v, w);
+            else if (s->kind == ST_MPET)
+                mpet_eval(&s->mptable, v, w);
             else
                 lut_eval(&s->table, v, w);
             break;
@@ -1112,6 +1536,8 @@ bool cs_xform_run(const cs_xform *x, const double *in, double *out)
             memcpy(w, v, 3 * sizeof *w);
             break;
         }
+        if (s->to_pcs && s->absolute) /* hand the next stage an absolute PCS */
+            absolute_scale(w, s->pcs, s->white, true);
         cur = s->to_pcs ? s->pcs : s->space;
         int n = cs_space_channels(cur);
         memcpy(v, w, (size_t)(n > 0 ? n : 3) * sizeof *v);

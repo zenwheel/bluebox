@@ -2777,9 +2777,14 @@ accepts the host's own output as it is.
 
 ### ColorSync
 
-Programs have ColorSync 2.6 (2.5 for 68k programs): ICC profiles,
-colour worlds that really convert colours, and QuickDraw's drawing matched
-when a program asks for it, pictures with embedded profiles included. The ColorSync Profiles
+Programs have ColorSync 2.6 (2.5 for 68k programs): ICC profiles (version 2
+and version 4, including version 4's multi-process tables), colour worlds
+that really convert colours by any of the four rendering intents (absolute
+colorimetric keeps each profile's own white), and QuickDraw's drawing matched
+when a program asks for it, pictures with embedded profiles included. Older
+ColorSync 1.0 profiles open as themselves, their chromaticities, response,
+name and custom data read as the 1.0 elements, and match as the profile they
+amount to. The ColorSync Profiles
 folder holds an sRGB system profile and a generic gray one, made by Blue
 Box, and any `.icc` or `.icm` files you add. The image calls of ColorSync's
 scripting library work on JPEG and TIFF files: the profile embedded in one

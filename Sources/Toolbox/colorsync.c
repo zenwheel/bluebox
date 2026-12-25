@@ -500,6 +500,10 @@ static int32_t write_location(gaddr loc, gaddr data)
     return cmInvalidProfileLocation;
 }
 
+/* Whether bytes are a profile Blue Box can open: an ICC (ColorSync 2) one
+ * or a ColorSync 1.0 one (opened as itself, for its 1.0 elements). */
+static bool openable(cs_blob b) { return cs_blob_valid(b) || (b.p && cs_is_cs1(b.p, b.n)); }
+
 /* A profile opened from its location. */
 static int32_t open_location(gaddr loc, gaddr *prof)
 {
@@ -507,7 +511,7 @@ static int32_t open_location(gaddr loc, gaddr *prof)
     int32_t err = read_location(loc, &data);
     if (err)
         return err;
-    if (!cs_blob_valid(handle_blob(data))) {
+    if (!openable(handle_blob(data))) {
         tb_DisposeHandle(data);
         return cmInvalidProfile;
     }
@@ -813,6 +817,96 @@ int32_t tb_NCMGetProfileLocation(gaddr prof, gaddr theProfile, gaddr locationSiz
     return noErr;
 }
 
+/* A ColorSync 1.0 profile (CMProfile) opened as itself has four elements
+ * its header points to, read with the 1.0 element tags.  Its header is a
+ * CMHeader (64 bytes): the size, CMM and version (0x0100), then at 12 the
+ * color space, 16 the device class, 36 and 40 the name's and custom data's
+ * offsets, 52 and 58 the white and black, 64 the chromaticities, 100 the
+ * response (nine counts, then the data).  ColorSync 2 profiles have none
+ * of these (their elements are in the tag table instead). */
+enum {
+    CS1_CHROM = SIG('c', 'h', 'r', 'm'), /* cmCS1ChromTag: the chromaticities */
+    CS1_TRC = SIG('t', 'r', 'c', ' '),   /* cmCS1TRCTag: the response */
+    CS1_NAME = SIG('n', 'a', 'm', 'e'),  /* cmCS1NameTag: the name (a CMIString) */
+    CS1_CUST = SIG('c', 'u', 's', 't'),  /* cmCS1CustTag: the custom data */
+};
+
+/* The bytes of a profile reference when it is a ColorSync 1.0 profile. */
+static bool profile_cs1(gaddr prof, cs_blob *b)
+{
+    *b = handle_blob(profile_data(prof));
+    return b->p && cs_is_cs1(b->p, b->n);
+}
+
+/* A 1.0 profile's element: its place in the bytes, or false when the
+ * profile has no such element.  Chromaticities only for an RGB profile;
+ * the name and custom data only where the header points to them. */
+static bool cs1_element(cs_blob b, uint32_t sig, uint32_t *off, uint32_t *size)
+{
+    switch (sig) {
+    case CS1_CHROM:
+        if (cs_be32(b.p + 12) != SIG('R', 'G', 'B', ' ') || b.n < 100)
+            return false;
+        *off = 64, *size = 36;
+        return true;
+    case CS1_TRC: {
+        if (b.n < 118)
+            return false;
+        uint32_t total = 0;
+        for (int i = 0; i < 9; i++)
+            total += cs_be16(b.p + 100 + 2 * i);
+        uint32_t sz = 18 + 2 * total;
+        if ((uint64_t)100 + sz > b.n)
+            return false;
+        *off = 100, *size = sz;
+        return true;
+    }
+    case CS1_NAME: {
+        uint32_t at = cs_be32(b.p + 36);
+        if (!at || (uint64_t)at + 3 > b.n)
+            return false;
+        uint32_t len = b.p[at + 2];
+        if ((uint64_t)at + 3 + len > b.n)
+            return false;
+        *off = at, *size = 3 + len; /* the script word, then a Pascal string */
+        return true;
+    }
+    case CS1_CUST: {
+        uint32_t at = cs_be32(b.p + 40);
+        if (!at || at >= b.n)
+            return false;
+        *off = at, *size = b.n - at;
+        return true;
+    }
+    }
+    return false;
+}
+
+/* The four 1.0 element tags, in the order they are read. */
+#define CS1_SIGS { CS1_CHROM, CS1_TRC, CS1_NAME, CS1_CUST }
+
+static uint32_t cs1_count(cs_blob b)
+{
+    const uint32_t sigs[4] = CS1_SIGS;
+    uint32_t n = 0, off, size;
+    for (int i = 0; i < 4; i++)
+        if (cs1_element(b, sigs[i], &off, &size))
+            n++;
+    return n;
+}
+
+/* The signature of the index-th (from 1) present element, with its place;
+ * 0 past the last. */
+static uint32_t cs1_nth(cs_blob b, uint32_t index, uint32_t *off, uint32_t *size)
+{
+    const uint32_t sigs[4] = CS1_SIGS;
+    uint32_t k = 0;
+    for (int i = 0; i < 4; i++)
+        if (cs1_element(b, sigs[i], off, size) && ++k == index)
+            return sigs[i];
+    return 0;
+}
+
 /* The tags a profile must have for its class and space to be used. */
 int32_t tb_CMValidateProfile(gaddr prof, gaddr valid, gaddr preferredCMMnotfound)
 {
@@ -820,6 +914,12 @@ int32_t tb_CMValidateProfile(gaddr prof, gaddr valid, gaddr preferredCMMnotfound
     if (!data)
         return paramErr;
     cs_blob b = handle_blob(data), t;
+    if (b.p && cs_is_cs1(b.p, b.n)) { /* a 1.0 profile: its response reads */
+        uint32_t off, size;
+        put_bool(valid, cs1_element(b, CS1_TRC, &off, &size));
+        put_bool(preferredCMMnotfound, false);
+        return noErr;
+    }
     bool ok = cs_blob_valid(b) && cs_blob_tag(b, TAG_DESC, &t) && cs_blob_tag(b, SIG('w', 't', 'p', 't'), &t);
     if (ok) {
         uint32_t cls = cs_be32(b.p + 12), space = cs_be32(b.p + 16);
@@ -850,6 +950,14 @@ int32_t tb_CMGetProfileHeader(gaddr prof, gaddr header)
     gaddr data = profile_data(prof);
     if (!data || !header)
         return paramErr;
+    cs_blob b;
+    if (profile_cs1(prof, &b)) { /* a 1.0 profile's header is a 64-byte CMHeader */
+        uint32_t n = b.n < 128 ? b.n : 128;
+        gmemcpy(header, rd32(data), n);
+        for (uint32_t i = n; i < 128; i++)
+            wr8(header + i, 0);
+        return noErr;
+    }
     gmemcpy(header, rd32(data), 128);
     return noErr;
 }
@@ -861,6 +969,9 @@ int32_t tb_CMSetProfileHeader(gaddr prof, gaddr header)
     gaddr data = profile_data(prof);
     if (!data || !header)
         return paramErr;
+    cs_blob b;
+    if (profile_cs1(prof, &b)) /* a 1.0 profile can't be modified */
+        return cmCantCopyModifiedV1Profile;
     gmemcpy(rd32(data) + 4, header + 4, 124); /* its size stays the bytes' */
     mark_modified(prof);
     return noErr;
@@ -1011,6 +1122,11 @@ int32_t tb_CMProfileElementExists(gaddr prof, int32_t tag, gaddr found)
     if (!profile_data(prof))
         return paramErr;
     uint32_t off, size;
+    cs_blob b;
+    if (profile_cs1(prof, &b)) {
+        put_bool(found, cs1_element(b, (uint32_t)tag, &off, &size));
+        return noErr;
+    }
     put_bool(found, find_tag(prof, tag, &off, &size));
     return noErr;
 }
@@ -1020,7 +1136,10 @@ int32_t tb_CMCountProfileElements(gaddr prof, gaddr elementCount)
     cs_blob b = handle_blob(profile_data(prof));
     if (!b.p || !elementCount)
         return paramErr;
-    wr32(elementCount, cs_blob_valid(b) ? cs_be32(b.p + 128) : 0);
+    if (cs_is_cs1(b.p, b.n))
+        wr32(elementCount, cs1_count(b));
+    else
+        wr32(elementCount, cs_blob_valid(b) ? cs_be32(b.p + 128) : 0);
     return noErr;
 }
 
@@ -1030,7 +1149,11 @@ int32_t tb_CMGetProfileElement(gaddr prof, int32_t tag, gaddr elementSize, gaddr
     if (!data || !elementSize)
         return paramErr;
     uint32_t off, size;
-    if (!find_tag(prof, tag, &off, &size))
+    cs_blob b;
+    if (profile_cs1(prof, &b)) {
+        if (!cs1_element(b, (uint32_t)tag, &off, &size))
+            return cmElementTagNotFound;
+    } else if (!find_tag(prof, tag, &off, &size))
         return cmElementTagNotFound;
     if (elementData) {
         uint32_t room = rd32(elementSize);
@@ -1048,7 +1171,11 @@ int32_t tb_CMGetPartialProfileElement(gaddr prof, int32_t tag, uint32_t offset, 
     if (!data || !byteCount || !elementData)
         return paramErr;
     uint32_t off, size;
-    if (!find_tag(prof, tag, &off, &size))
+    cs_blob b;
+    if (profile_cs1(prof, &b)) {
+        if (!cs1_element(b, (uint32_t)tag, &off, &size))
+            return cmElementTagNotFound;
+    } else if (!find_tag(prof, tag, &off, &size))
         return cmElementTagNotFound;
     if (offset > size)
         return paramErr;
@@ -1060,10 +1187,19 @@ int32_t tb_CMGetPartialProfileElement(gaddr prof, int32_t tag, uint32_t offset, 
     return noErr;
 }
 
+/* A 1.0 profile can't be modified; its elements are read only. */
+static bool profile_is_cs1(gaddr prof)
+{
+    cs_blob b;
+    return profile_cs1(prof, &b);
+}
+
 int32_t tb_CMSetProfileElement(gaddr prof, int32_t tag, uint32_t elementSize, gaddr elementData)
 {
     if (!profile_data(prof) || (!elementData && elementSize))
         return paramErr;
+    if (profile_is_cs1(prof))
+        return cmCantCopyModifiedV1Profile;
     uint8_t *copy = bb_host_malloc(elementSize ? elementSize : 1);
     if (!copy)
         return memFullErr;
@@ -1081,6 +1217,8 @@ int32_t tb_CMSetProfileElementSize(gaddr prof, int32_t tag, uint32_t elementSize
     gaddr data = profile_data(prof);
     if (!data)
         return paramErr;
+    if (profile_is_cs1(prof))
+        return cmCantCopyModifiedV1Profile;
     uint8_t *bytes = bb_host_calloc(1, elementSize ? elementSize : 1);
     if (!bytes)
         return memFullErr;
@@ -1097,6 +1235,8 @@ int32_t tb_CMSetPartialProfileElement(gaddr prof, int32_t tag, uint32_t offset, 
     gaddr data = profile_data(prof);
     if (!data || !elementData)
         return paramErr;
+    if (profile_is_cs1(prof))
+        return cmCantCopyModifiedV1Profile;
     uint32_t off, size;
     if (!find_tag(prof, tag, &off, &size))
         return cmElementTagNotFound;
@@ -1111,6 +1251,8 @@ int32_t tb_CMSetProfileElementReference(gaddr prof, int32_t elementTag, int32_t 
 {
     if (!profile_data(prof))
         return paramErr;
+    if (profile_is_cs1(prof))
+        return cmCantCopyModifiedV1Profile;
     return rebuild(prof, elementTag, NULL, 0, false, referenceTag);
 }
 
@@ -1118,6 +1260,8 @@ int32_t tb_CMRemoveProfileElement(gaddr prof, int32_t tag)
 {
     if (!profile_data(prof))
         return paramErr;
+    if (profile_is_cs1(prof))
+        return cmCantCopyModifiedV1Profile;
     return rebuild(prof, tag, NULL, 0, true, 0);
 }
 
@@ -1126,6 +1270,15 @@ int32_t tb_CMGetIndProfileElementInfo(gaddr prof, uint32_t index, gaddr tag, gad
     cs_blob b = handle_blob(profile_data(prof));
     if (!b.p)
         return paramErr;
+    if (cs_is_cs1(b.p, b.n)) {
+        uint32_t off, size, sig = cs1_nth(b, index, &off, &size);
+        if (!sig)
+            return cmIndexRangeErr;
+        put32_opt(tag, sig);
+        put32_opt(elementSize, size);
+        put_bool(refs, false);
+        return noErr;
+    }
     tag_ref tags[MAX_TAGS];
     uint32_t count = read_tags(b, tags, MAX_TAGS);
     if (index < 1 || index > count)
@@ -1147,16 +1300,22 @@ int32_t tb_CMGetIndProfileElement(gaddr prof, uint32_t index, gaddr elementSize,
     cs_blob b = handle_blob(data);
     if (!b.p || !elementSize)
         return paramErr;
-    tag_ref tags[MAX_TAGS];
-    uint32_t count = read_tags(b, tags, MAX_TAGS);
-    if (index < 1 || index > count)
-        return cmIndexRangeErr;
-    uint32_t size = tags[index - 1].size;
+    uint32_t off, size;
+    if (cs_is_cs1(b.p, b.n)) {
+        if (!cs1_nth(b, index, &off, &size))
+            return cmIndexRangeErr;
+    } else {
+        tag_ref tags[MAX_TAGS];
+        uint32_t count = read_tags(b, tags, MAX_TAGS);
+        if (index < 1 || index > count)
+            return cmIndexRangeErr;
+        off = tags[index - 1].off, size = tags[index - 1].size;
+    }
     if (elementData) {
         uint32_t room = rd32(elementSize);
         if (room < size)
             size = room;
-        gmemcpy(elementData, rd32(data) + tags[index - 1].off, size);
+        gmemcpy(elementData, rd32(data) + off, size);
     }
     wr32(elementSize, size);
     return noErr;
@@ -1505,6 +1664,50 @@ typedef struct {
     uint32_t intent; /* 0xFFFFFFFF: the source profile's */
 } world_step;
 
+/* A profile's class and color space: a 1.0 profile opened as itself keeps
+ * its 1.0 header (its space at 12, its class at 16, swapped from the ICC
+ * order), but matches as the ICC profile it amounts to (XYZ connected). */
+static uint32_t prof_class(gaddr prof)
+{
+    cs_blob b;
+    if (!profile_cs1(prof, &b))
+        return profile_header32(prof, 12);
+    uint32_t cls = cs_be32(b.p + 16);
+    return cls == SIG('s', 'c', 'n', 'r') || cls == SIG('p', 'r', 't', 'r') ? cls : SIG('m', 'n', 't', 'r');
+}
+
+static uint32_t prof_space(gaddr prof)
+{
+    cs_blob b;
+    return profile_cs1(prof, &b) ? cs_be32(b.p + 12) : profile_header32(prof, 16);
+}
+
+/* The space at a profile's end (out_off 20 the connection space, 16 the
+ * device); a 1.0 profile connects through XYZ. */
+static uint32_t prof_end_space(gaddr prof, uint32_t out_off)
+{
+    cs_blob b;
+    if (profile_cs1(prof, &b))
+        return out_off == 20 ? SPACE_XYZ : cs_be32(b.p + 12);
+    return profile_header32(prof, out_off);
+}
+
+/* A handle of a step's bytes as an ICC profile: a 1.0 one converted to the
+ * ICC profile it amounts to, an ICC one copied. */
+static gaddr step_icc_handle(gaddr prof)
+{
+    cs_blob b;
+    if (!profile_cs1(prof, &b))
+        return copy_handle(profile_data(prof));
+    uint32_t n = 0;
+    uint8_t *icc = cs_icc_of_cs1(b.p, b.n, &n);
+    if (!icc)
+        return 0;
+    gaddr h = new_handle_with(icc, n);
+    bb_host_free(icc);
+    return h;
+}
+
 /* A world of these profiles used so; between one profile and itself
  * nothing to do. */
 static int32_t world_new(const world_step *steps, int n, gaddr *out)
@@ -1518,15 +1721,15 @@ static int32_t world_new(const world_step *steps, int n, gaddr *out)
     if (!cw)
         return memFullErr;
     wr32(cw + CW_MAGIC, MAGIC_WORLD);
-    uint32_t intent = profile_header32(steps[0].prof, 64);
-    uint32_t first_class = profile_header32(steps[0].prof, 12);
+    uint32_t intent = profile_is_cs1(steps[0].prof) ? 0 : profile_header32(steps[0].prof, 64);
+    uint32_t first_class = prof_class(steps[0].prof);
     bool named = first_class == CLASS_NAMED;
     /* the spaces at the ends */
     const world_step *last = &steps[n - 1];
-    uint32_t in_space = profile_header32(steps[0].prof, named ? 20 : 16);
+    uint32_t in_space = named ? profile_header32(steps[0].prof, 20) : prof_space(steps[0].prof);
     uint32_t out_off = last->kind == CS_STEP_TO_PCS || last->kind == CS_STEP_PCS_PCS || last->kind == CS_STEP_LINK ? 20 : 16;
     wr32(cw + CW_IN, in_space);
-    wr32(cw + CW_OUT, profile_header32(last->prof, out_off));
+    wr32(cw + CW_OUT, prof_end_space(last->prof, out_off));
     if (named)
         wr32(cw + CW_FLAGS, CW_NAMED);
     /* The same profile both ends, and nothing between: nothing to do. */
@@ -1537,7 +1740,7 @@ static int32_t world_new(const world_step *steps, int n, gaddr *out)
     }
     if (!same) {
         for (int i = 0; i < n; i++) {
-            gaddr copy = copy_handle(profile_data(steps[i].prof));
+            gaddr copy = step_icc_handle(steps[i].prof);
             if (!copy) {
                 for (int j = 0; j < i; j++)
                     tb_DisposeHandle(rd32(cw + CW_STEPS + CW_STEP_SIZE * (uint32_t)j + 8));
@@ -1640,7 +1843,7 @@ int32_t tb_NCWNewColorWorld(gaddr cw, gaddr src, gaddr dst)
         return err;
     err = profile_or_system(dst, &d, &dop);
     if (!err) {
-        uint32_t scls = profile_header32(s, 12);
+        uint32_t scls = prof_class(s);
         world_step steps[2] = { { s, scls == CLASS_LINK ? CS_STEP_LINK : CS_STEP_TO_PCS, 0xFFFFFFFF },
                                 { d, CS_STEP_FROM_PCS, 0xFFFFFFFF } };
         gaddr w = 0;
@@ -1659,7 +1862,7 @@ int32_t tb_NCWNewColorWorld(gaddr cw, gaddr src, gaddr dst)
  * them and back (proofing). */
 static int chain_kind(gaddr prof, int i, int n)
 {
-    uint32_t cls = profile_header32(prof, 12);
+    uint32_t cls = prof_class(prof);
     if (cls == CLASS_LINK)
         return CS_STEP_LINK;
     if (cls == CLASS_ABSTRACT)
@@ -1703,9 +1906,9 @@ static int32_t nconcat_set(gaddr set, world_step *steps, int *n)
         if (!profile_data(steps[i].prof))
             return paramErr;
         uint32_t how = rd32(spec + 4);
-        steps[i].kind = how == 1 ? (profile_header32(steps[i].prof, 12) == CLASS_ABSTRACT ? CS_STEP_PCS_PCS
-                                    : profile_header32(steps[i].prof, 12) == CLASS_LINK   ? CS_STEP_LINK
-                                                                                           : CS_STEP_TO_PCS)
+        steps[i].kind = how == 1 ? (prof_class(steps[i].prof) == CLASS_ABSTRACT ? CS_STEP_PCS_PCS
+                                     : prof_class(steps[i].prof) == CLASS_LINK  ? CS_STEP_LINK
+                                                                                : CS_STEP_TO_PCS)
                         : how == 2 ? CS_STEP_FROM_PCS
                         : how == 3 ? CS_STEP_PROOF
                                    : chain_kind(steps[i].prof, (int)i, (int)count);

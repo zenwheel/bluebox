@@ -657,6 +657,43 @@ extension BlueBox {
             c.flatMap { $0 + [UInt8](repeating: 0, count: (4 - $0.count % 4) % 4) }
         }
 
+        /// A big-endian float32, an XYZ tag of three of them, and the D50
+        /// white point ColorSync connects through.
+        func f32(_ v: Double) -> [UInt8] { be32(Float(v).bitPattern) }
+        func xyzTag(_ x: Double, _ y: Double, _ z: Double) -> [UInt8] {
+            cat(Array("XYZ ".utf8), be32(0), fixed(x), fixed(y), fixed(z))
+        }
+        let d50 = [0.9642, 1.0, 0.8249]
+
+        /// A multiProcessElements piece: a segmented curve of one formula
+        /// segment ('curf'/'parf'), a curve set, a float matrix, and the
+        /// 'mpet' wrapper of a list of pieces.
+        func curf(_ ftype: Int, _ params: [Double]) -> [UInt8] {
+            cat(Array("curf".utf8), be32(0), be16(1), be16(0),
+                Array("parf".utf8), be32(0), be16(ftype), be16(0), params.flatMap { f32($0) })
+        }
+        func cvst(_ n: Int, _ c: [UInt8]) -> [UInt8] {
+            var body: [UInt8] = []
+            for _ in 0..<n {
+                body += c
+                while body.count % 4 != 0 { body.append(0) }
+            }
+            return cat(Array("cvst".utf8), be32(0), be16(n), be16(n), body)
+        }
+        func matf(_ inc: Int, _ outc: Int, _ mat: [Double], _ off: [Double]) -> [UInt8] {
+            cat(Array("matf".utf8), be32(0), be16(inc), be16(outc), (mat + off).flatMap { f32($0) })
+        }
+        func mpet(_ inc: Int, _ outc: Int, _ elems: [[UInt8]]) -> [UInt8] {
+            var body: [UInt8] = [], table: [UInt8] = []
+            let start = 16 + 8 * elems.count
+            for e in elems {
+                while body.count % 4 != 0 { body.append(0) }
+                table += be32(UInt32(start + body.count)) + be32(UInt32(e.count))
+                body += e
+            }
+            return cat(Array("mpet".utf8), be32(0), be16(inc), be16(outc), be32(UInt32(elems.count)), table, body)
+        }
+
         /// ICC 4's lutAtoB and lutBtoA tables: a display profile of
         /// parametric A curves, a matrix and B curves (no CLUT) matches as
         /// the matrix and tone curve form does; a gray profile with an L*a*b*
@@ -770,6 +807,134 @@ extension BlueBox {
             svcCall("CMDrawMatchedPicture", pic, 0, frame)
             #expect(abs(red(1, 1) - 188) <= 2)
             tb_SetGWorld(rd32(screen), rd32(dev))
+        }
+
+        /// A ColorSync 1.0 profile (CMProfile) opened as itself: its header
+        /// is the 1.0 CMHeader and its four elements (chromaticities, the
+        /// response, the name, custom data) read with the 1.0 element tags.
+        /// It can't be modified, and matches as the ICC profile it amounts to.
+        @Test func colorSync1ProfileOpened() {
+            launchTestApp()
+            let sys = profile("CMGetSystemProfile")
+            let out = svcPtr(4)
+            #expect(svcCall("CMConvertProfile2to1", sys, out) == 0)
+            let h = rd32(out) // a handle of ColorSync 1.0 bytes
+            let loc = svcPtr(72)
+            wr16(loc, 2) // cmHandleBasedProfile
+            wr32(loc + 2, h)
+            let p = made("CMOpenProfile", loc)
+            #expect(p != 0)
+            // The 1.0 header: version 0x0100, the space at 12, the class at 16.
+            let header = svcPtr(128)
+            #expect(svcCall("CMGetProfileHeader", p, header) == 0)
+            #expect(rd32(header + 8) == 0x0100 && sig(header + 12) == "RGB " && sig(header + 16) == "mntr")
+            // Chromaticities, the response and the name are there; no custom data.
+            let count = svcPtr(4)
+            #expect(svcCall("CMCountProfileElements", p, count) == 0 && rd32(count) == 3)
+            let found = svcPtr(1)
+            for tag in ["chrm", "trc ", "name"] {
+                #expect(svcCall("CMProfileElementExists", p, fourCC(tag), found) == 0 && rd8(found) == 1, "\(tag)")
+            }
+            #expect(svcCall("CMProfileElementExists", p, fourCC("cust"), found) == 0 && rd8(found) == 0)
+            // Chromaticities: the 36-byte primaries block.
+            let size = svcPtr(4), buf = svcPtr(1600)
+            wr32(size, 1600)
+            #expect(svcCall("CMGetProfileElement", p, fourCC("chrm"), size, buf) == 0 && rd32(size) == 36)
+            // The response: nine counts then the data (0, 256, 256, 256, ...).
+            wr32(size, 1600)
+            #expect(svcCall("CMGetProfileElement", p, fourCC("trc "), size, buf) == 0)
+            #expect(rd32(size) == UInt32(18 + 2 * (256 * 3)) && rd16(buf) == 0 && rd16(buf + 2) == 256)
+            // The name: a CMIString (script word, then a Pascal string).
+            wr32(size, 1600)
+            #expect(svcCall("CMGetProfileElement", p, fourCC("name"), size, buf) == 0 && pstring(at: buf + 2) == "sRGB Profile")
+            // A part of an element, from an offset.
+            wr32(size, 2)
+            #expect(svcCall("CMGetPartialProfileElement", p, fourCC("trc "), 2, size, buf) == 0 && rd16(buf) == 256)
+            // Indexed access walks the present elements in order.
+            let itag = svcPtr(4)
+            #expect(svcCall("CMGetIndProfileElementInfo", p, 1, itag, size, 0) == 0 && sig(itag) == "chrm")
+            #expect(svcCall("CMGetIndProfileElementInfo", p, 3, itag, size, 0) == 0 && sig(itag) == "name")
+            #expect(svcStatus(svcCall("CMGetIndProfileElementInfo", p, 4, itag, size, 0)) == -4201)
+            // A 1.0 profile can't be modified (cmCantCopyModifiedV1Profile).
+            #expect(svcStatus(svcCall("CMSetProfileElement", p, fourCC("trc "), 2, buf)) == -4215)
+            #expect(svcStatus(svcCall("CMRemoveProfileElement", p, fourCC("chrm"))) == -4215)
+            #expect(svcStatus(svcCall("CMSetProfileHeader", p, header)) == -4215)
+            // It validates, and matches as the sRGB display profile it is.
+            let valid = svcPtr(1)
+            #expect(svcCall("CMValidateProfile", p, valid, svcPtr(1)) == 0 && rd8(valid) == 1)
+            let w = made("NCWNewColorWorld", p, sys)
+            let c = colors([(0x8000, 0x4000, 0xC000)])
+            #expect(svcCall("CWMatchColors", w, c, 1) == 0)
+            #expect(abs(Int(rd16(c)) - 0x8000) < 600 && abs(Int(rd16(c + 2)) - 0x4000) < 600 && abs(Int(rd16(c + 4)) - 0xC000) < 600)
+            svcCall("CWDisposeColorWorld", w)
+            #expect(svcCall("CMCloseProfile", p) == 0)
+        }
+
+        /// ICC 4's multiProcessElement tables (the 'mpet' type under the
+        /// DToB/BToD tags): a display profile of a curve set and a float
+        /// matrix matches as its matrix-and-curve form does.
+        @Test func multiProcessElements() {
+            launchTestApp()
+            let sys = profile("CMGetSystemProfile")
+            let m = [0.4360747, 0.3850649, 0.1430804, 0.2225045, 0.7168786, 0.0606169, 0.0139322, 0.0971045, 0.7141733]
+            let det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6])
+            let inv = [
+                (m[4] * m[8] - m[5] * m[7]), (m[2] * m[7] - m[1] * m[8]), (m[1] * m[5] - m[2] * m[4]),
+                (m[5] * m[6] - m[3] * m[8]), (m[0] * m[8] - m[2] * m[6]), (m[2] * m[3] - m[0] * m[5]),
+                (m[3] * m[7] - m[4] * m[6]), (m[1] * m[6] - m[0] * m[7]), (m[0] * m[4] - m[1] * m[3]),
+            ].map { $0 / det }
+            // Linear curves (gamma 1, a one-segment parametric curve) and the
+            // D50 matrix; the connection XYZ is a float as it is, unscaled.
+            let lin = curf(0, [1, 1, 0, 0])
+            let d2b = mpet(3, 3, [cvst(3, lin), matf(3, 3, m, [0, 0, 0])])
+            let b2d = mpet(3, 3, [matf(3, 3, inv, [0, 0, 0]), cvst(3, lin)])
+            let v = icc4("mntr", "RGB ", "XYZ ", [("D2B0", d2b), ("B2D0", b2d)])
+            let w = made("NCWNewColorWorld", v, sys)
+            let mid = colors([(0x8000, 0x8000, 0x8000), (0, 0, 0), (0xFFFF, 0xFFFF, 0xFFFF)])
+            #expect(svcCall("CWMatchColors", w, mid, 3) == 0)
+            for c in 0..<3 { #expect(abs(Int(rd16(mid + UInt32(2 * c))) - 48195) < 300, "\(rd16(mid + UInt32(2 * c)))") }
+            #expect(rd16(mid + 8) < 300 && rd16(mid + 16) > 0xFFFF - 300)
+            let back = made("NCWNewColorWorld", sys, v)
+            #expect(svcCall("CWMatchColors", back, mid, 1) == 0 && abs(Int(rd16(mid)) - 0x8000) < 300)
+        }
+
+        /// Absolute colorimetric scales each end's colors to its media white:
+        /// matching to a profile whose white differs tints a neutral, where
+        /// relative colorimetric (which maps white to white) leaves it alone.
+        @Test func absoluteColorimetric() {
+            launchTestApp()
+            let m = [0.4360747, 0.3850649, 0.1430804, 0.2225045, 0.7168786, 0.0606169, 0.0139322, 0.0971045, 0.7141733]
+            func matrixProfile(_ wx: Double, _ wy: Double, _ wz: Double) -> UInt32 {
+                icc4("mntr", "RGB ", "XYZ ", [
+                    ("rXYZ", xyzTag(m[0], m[3], m[6])), ("gXYZ", xyzTag(m[1], m[4], m[7])),
+                    ("bXYZ", xyzTag(m[2], m[5], m[8])),
+                    ("rTRC", identity), ("gTRC", identity), ("bTRC", identity),
+                    ("wtpt", xyzTag(wx, wy, wz)),
+                ])
+            }
+            func setIntent(_ p: UInt32, _ intent: UInt32) {
+                let hp = svcPtr(128)
+                #expect(svcCall("CMGetProfileHeader", p, hp) == 0)
+                wr32(hp + 64, intent)
+                #expect(svcCall("CMSetProfileHeader", p, hp) == 0)
+            }
+            let a = matrixProfile(d50[0], d50[1], d50[2])         // white D50
+            let same = matrixProfile(d50[0], d50[1], d50[2])      // the same white
+            let warm = matrixProfile(d50[0] * 0.8, d50[1], d50[2]) // less X in the white
+            // Relative colorimetric: the white is ignored, so a neutral passes through.
+            setIntent(a, 1)
+            let rel = colors([(0x8000, 0x8000, 0x8000)])
+            #expect(svcCall("CWMatchColors", made("NCWNewColorWorld", a, warm), rel, 1) == 0)
+            for k in 0..<3 { #expect(abs(Int(rd16(rel + UInt32(2 * k))) - 0x8000) < 400, "\(rd16(rel + UInt32(2 * k)))") }
+            // Absolute colorimetric to the warmer white shifts the neutral's red.
+            setIntent(a, 3)
+            let abs3 = colors([(0x8000, 0x8000, 0x8000)])
+            #expect(svcCall("CWMatchColors", made("NCWNewColorWorld", a, warm), abs3, 1) == 0)
+            #expect(abs(Int(rd16(abs3)) - 0x8000) > 2000, "\(rd16(abs3))")
+            // With matching white points the scaling cancels: a neutral again.
+            let eq = colors([(0x8000, 0x8000, 0x8000)])
+            #expect(svcCall("CWMatchColors", made("NCWNewColorWorld", a, same), eq, 1) == 0)
+            for k in 0..<3 { #expect(abs(Int(rd16(eq + UInt32(2 * k))) - 0x8000) < 400, "\(rd16(eq + UInt32(2 * k)))") }
         }
 
         /// 68k programs call _CMDispatch, the selector in D0's low word.
