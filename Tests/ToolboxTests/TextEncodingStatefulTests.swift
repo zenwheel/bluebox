@@ -236,5 +236,75 @@ extension BlueBox {
             // UTF-16 text by its Latin letters.
             #expect(sniff(utf16be("hello"), [macRoman, utf16]).first == utf16)
         }
+
+        /// The sniffer keeps its context between calls, so a text fed in
+        /// several chunks (even one split through a character) is sniffed as
+        /// a whole; TECClearSnifferContextInfo starts it over.
+        @Test func snifferKeepsContextAcrossCalls() {
+            // The encodings, error counts and feature counts a call returns.
+            func probe(_ ref: UInt32, _ list: [UInt32], _ text: [UInt8]) -> (enc: [UInt32], errs: [UInt32], feats: [UInt32]) {
+                let n = UInt32(list.count)
+                let encs = buffer(list.flatMap(be32))
+                let errs = tb_NewPtr(Int32(4 * n), false, true), feats = tb_NewPtr(Int32(4 * n), false, true)
+                #expect(call("TECSniffTextEncoding", ref, buffer(text), UInt32(text.count), encs, n, errs, 100, feats, 100) == 0)
+                return ((0..<n).map { rd32(encs + 4 * $0) }, (0..<n).map { rd32(errs + 4 * $0) },
+                        (0..<n).map { rd32(feats + 4 * $0) })
+            }
+            let list = [macRoman, shiftJIS]
+            let sj: [UInt8] = [0x82, 0xA0, 0x82, 0xA2, 0x82, 0xA4, 0x93, 0xFA, 0x96, 0x7B]
+            // The whole text in one call, on a fresh sniffer.
+            let whole = word()
+            #expect(call("TECCreateSniffer", whole, buffer(list.flatMap(be32)), 2) == 0)
+            let w = probe(rd32(whole), list, sj)
+            let sjWhole = w.enc.firstIndex(of: shiftJIS)!
+            // The same text in two chunks, split inside a 2-byte character.
+            let parts = word()
+            #expect(call("TECCreateSniffer", parts, buffer(list.flatMap(be32)), 2) == 0)
+            _ = probe(rd32(parts), list, Array(sj[0..<3]))
+            let p = probe(rd32(parts), list, Array(sj[3...]))
+            let sjParts = p.enc.firstIndex(of: shiftJIS)!
+            // Shift-JIS wins, and its running counts match the one-call sniff
+            // (the character split across the chunks was not miscounted).
+            #expect(p.enc.first == shiftJIS)
+            #expect(p.errs[sjParts] == w.errs[sjWhole] && p.feats[sjParts] == w.feats[sjWhole])
+            // Cleared, a fresh ASCII text carries none of those features over.
+            #expect(call("TECClearSnifferContextInfo", rd32(parts)) == 0)
+            let after = probe(rd32(parts), list, Array("abc".utf8))
+            #expect(after.feats[after.enc.firstIndex(of: shiftJIS)!] == 0)
+        }
+
+        let iso2022jp3: UInt32 = 0x0823, iso2022cn: UInt32 = 0x0830, iso2022cnExt: UInt32 = 0x0831
+
+        /// ISO-2022-JP-3 decodes JIS X 0213: plane 1 (the :2000 and :2004
+        /// designations) and plane 2 (characters beyond the BMP).
+        @Test func iso2022jp3DecodesJISX0213() {
+            let esc = Self.esc
+            // ESC $ ( O あ(row 4 cell 2) 亜(row 16 cell 1) ESC ( B
+            let plane1: [UInt8] = [esc, 0x24, 0x28, 0x4F, 0x24, 0x22, 0x30, 0x21, esc, 0x28, 0x42]
+            let (s1, _, o1) = convert(converter(iso2022jp3, utf8), plane1)
+            #expect(s1 == 0 && o1 == Array("あ亜".utf8))
+            // The :2004 plane-1 designation (ESC $ ( Q) reads the same.
+            let (_, _, o2) = convert(converter(iso2022jp3, utf8), [esc, 0x24, 0x28, 0x51, 0x24, 0x22])
+            #expect(o2 == Array("あ".utf8))
+            // ESC $ ( P (plane 2) row 1 cell 1 is U+20089, beyond the BMP.
+            let (_, _, o3) = convert(converter(iso2022jp3, utf8), [esc, 0x24, 0x28, 0x50, 0x21, 0x21])
+            #expect(o3 == Array("\u{20089}".utf8))
+        }
+
+        /// ISO-2022-CN's single-shift-two character (CNS 11643 plane 2) and
+        /// ISO-2022-CN-EXT's extra designations (ISO-IR-165 to G1, the CNS
+        /// planes 3-7 to G3, and single-shift-three) are parsed.
+        @Test func iso2022cnExtended() {
+            let esc = Self.esc
+            // ESC $ * H (plane 2 to G2), ESC N (SS2), row 1 cell 1 -> U+4E42.
+            let (s, _, o) = convert(converter(iso2022cn, utf8), [esc, 0x24, 0x2A, 0x48, esc, 0x4E, 0x21, 0x21])
+            #expect(s == 0 && o == Array("\u{4E42}".utf8))
+            // The CN-EXT designations ESC $ + I (CNS plane 3 to G3) and
+            // ESC $ ) E (ISO-IR-165 to G1) are consumed; the ASCII after them
+            // decodes, so the stream is not broken by the new escapes.
+            let ext: [UInt8] = [esc, 0x24, 0x2B, 0x49, esc, 0x24, 0x29, 0x45, 0x41, 0x42]
+            let (s2, used, o2) = convert(converter(iso2022cnExt, utf8), ext)
+            #expect(s2 == 0 && used == UInt32(ext.count) && o2 == Array("AB".utf8))
+        }
     }
 }

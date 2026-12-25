@@ -678,6 +678,60 @@ void tb_HiliteText(gaddr textbufp, int16_t firstoffset, int16_t secondoffset, ga
         wr16(offsets + (uint32_t)i * 2, 0);
 }
 
+/* The kinsoku rules for a 2-byte script: by their Unicode, the characters
+ * that may not begin a line (closing punctuation and brackets, small kana,
+ * the sound and iteration marks, a few units) and those that may not end
+ * one (opening brackets and currency prefixes).  A line may not break just
+ * before the first kind nor just after the second.  (A Roman 'itl5' with a
+ * script's own tables is not in the archive's Systems; this is JIS X 4051's
+ * common set.) */
+static bool no_line_start(uint16_t u)
+{
+    switch (u) {
+    case 0x3001: case 0x3002: case 0xFF0C: case 0xFF0E: case 0xFF61: case 0xFF64: /* 、。，． */
+    case 0xFF01: case 0xFF1F: case 0xFF1A: case 0xFF1B:                            /* ！？：； */
+    case 0x30FB: case 0xFF65: case 0x309B: case 0x309C:                           /* ・゛゜ */
+    case 0x30FC: case 0xFF70: case 0x3005: case 0x303B:                           /* ー々〻 */
+    case 0x309D: case 0x309E: case 0x30FD: case 0x30FE:                           /* ゝゞヽヾ */
+    case 0x2019: case 0x201D: case 0x00B0: case 0x2103: case 0xFF05: case 0x2030: /* ’”°℃％‰ */
+    case 0xFF09: case 0xFF3D: case 0xFF5D: case 0x300D: case 0x300F: case 0x3011: /* closing */
+    case 0x3015: case 0x3009: case 0x300B: case 0x3017: case 0x3019: case 0x301B:
+    case 0xFF63: case 0x301F:
+        return true;
+    }
+    if ((u >= 0x3041 && u <= 0x3049 && (u & 1)) || u == 0x3063 || u == 0x3083 || u == 0x3085 || u == 0x3087 ||
+        u == 0x308E || u == 0x3095 || u == 0x3096) /* small hiragana (ぁぃぅぇぉっゃゅょ...) */
+        return true;
+    if ((u >= 0x30A1 && u <= 0x30A9 && (u & 1)) || u == 0x30C3 || u == 0x30E3 || u == 0x30E5 || u == 0x30E7 ||
+        u == 0x30EE || u == 0x30F5 || u == 0x30F6) /* small katakana */
+        return true;
+    return u >= 0xFF67 && u <= 0xFF6F; /* half-width small katakana */
+}
+
+static bool no_line_end(uint16_t u)
+{
+    switch (u) {
+    case 0xFF08: case 0xFF3B: case 0xFF5B: case 0x300C: case 0x300E: case 0x3010: case 0x3014: /* opening */
+    case 0x3008: case 0x300A: case 0x3016: case 0x3018: case 0x301A: case 0xFF62: case 0x301D:
+    case 0x2018: case 0x201C: case 0xFF04: case 0xFFE5: case 0xFF03: case 0xFF20:              /* ‘“＄￥＃＠ */
+        return true;
+    }
+    return false;
+}
+
+/* The character at textp[i] (1 or 2 bytes) as its first Unicode unit. */
+static uint16_t char_unicode(int script, gaddr textp, int32_t i, int n)
+{
+    uint8_t ch[2];
+    ch[0] = rd8(textp + (uint32_t)i);
+    if (n > 1)
+        ch[1] = rd8(textp + (uint32_t)(i + 1));
+    uint16_t u = 0;
+    size_t used, got = 0;
+    host_text_decode((uint32_t)script, ch, (size_t)n, &used, &u, 1, &got);
+    return got ? u : ch[0];
+}
+
 /* StyledLineBreak: where a line of styled text breaks, a style run at a
  * time.  The line-break table of the 'itl2' divides the text into pieces a
  * line may end after (a word with the hyphens or operators after it, a run
@@ -685,15 +739,20 @@ void tb_HiliteText(gaddr textbufp, int16_t firstoffset, int16_t secondoffset, ga
  * current style.  Blanks hang past the width; a return ends the line after
  * it; a piece that doesn't fit ends the line before it, or, when it began
  * the line, is broken between characters.  textOffset is nonzero on input
- * for the line's first run.  A 2-byte script's text is measured a
- * character at a time and broken at blanks, a 2-byte character whole. */
+ * for the line's first run.  A 2-byte script's text is measured a character
+ * at a time, a 2-byte character whole, and broken between any two
+ * characters the kinsoku rules allow (so Japanese, with no spaces, wraps),
+ * or at a blank. */
 static uint8_t width_line_break(gaddr textp, int32_t text_start, int32_t text_end, gaddr text_width_fp,
                                 gaddr text_offset)
 {
     int32_t avail = (int32_t)rd32(text_width_fp) >> 16;
     bool first_on_line = rd32(text_offset) != 0;
     int script = text_script(smCurrentScript);
-    int x = 0, last_break = -1;
+    int x = 0;
+    int32_t last_break = -1;
+    bool have_prev = false;
+    uint16_t prev_u = 0;
     for (int32_t i = text_start; i < text_end;) {
         uint8_t c = rd8(textp + (uint32_t)i);
         if (c == '\r') {
@@ -701,6 +760,9 @@ static uint8_t width_line_break(gaddr textp, int32_t text_start, int32_t text_en
             return smBreakWord;
         }
         int n = i + 1 < text_end && double_byte(script) && first_byte(script, c) ? 2 : 1;
+        uint16_t u = char_unicode(script, textp, i, n);
+        if (have_prev && !no_line_end(prev_u) && !no_line_start(u))
+            last_break = i; /* a kinsoku-allowed break before this character */
         int w = width_of(textp + (uint32_t)i, n);
         if (x + w > avail && c != ' ') {
             int32_t at = last_break > text_start ? last_break : (first_on_line ? (i > text_start ? i : i + n) : text_start);
@@ -710,6 +772,8 @@ static uint8_t width_line_break(gaddr textp, int32_t text_start, int32_t text_en
         x += w;
         if (c == ' ')
             last_break = i + 1;
+        prev_u = u;
+        have_prev = true;
         i += n;
     }
     wr32(text_offset, (uint32_t)text_end);

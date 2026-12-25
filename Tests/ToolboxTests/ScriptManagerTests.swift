@@ -191,13 +191,45 @@ extension BlueBox {
             #expect(tb_TruncString(three + ell, s, 0) == 1) // truncEnd
             #expect(rd8(s) == 3 && rd8(s + 1) == 0x82 && rd8(s + 2) == 0xA0 && rd8(s + 3) == 0xC9)
 
-            // A line one and a half characters wide breaks between characters.
+            // A line one and a half characters wide breaks between the two
+            // characters (a legal word break, a 2-byte character whole).
             let t = text(kana)
             let widthp = tb_NewPtr(4, false, true), offset = tb_NewPtr(4, false, true)
             wr32(widthp, UInt32(tb_TextWidth(t, 0, 3)) << 16)
             wr32(offset, 1) // the first run on the line
-            #expect(tb_StyledLineBreak(t, 6, 0, 6, 0, widthp, offset) == 1) // smBreakChar
+            #expect(tb_StyledLineBreak(t, 6, 0, 6, 0, widthp, offset) == 0) // smBreakWord
             #expect(rd32(offset) == 2)
+        }
+
+        /// A 2-byte script wraps between any two characters a line may break
+        /// at, and the kinsoku rules keep forbidden characters off a line's
+        /// edge, pulling the break back.
+        @Test func twoByteLinesBreakByKinsoku() {
+            launchTestApp()
+            _ = initToolbox()
+            installJapanese()
+            port(font: 16384)
+            // Break where the width runs out, between characters: あいう wraps
+            // after い (the width of あい) at offset 4.
+            func wrap(_ bytes: [UInt8], fit: Int16) -> (UInt8, UInt32) {
+                let t = text(bytes)
+                let widthp = tb_NewPtr(4, false, true), offset = tb_NewPtr(4, false, true)
+                wr32(widthp, UInt32(Int32(tb_TextWidth(t, 0, fit))) << 16)
+                wr32(offset, 1)
+                let r = tb_StyledLineBreak(t, Int32(bytes.count), 0, Int32(bytes.count), 0, widthp, offset)
+                return (r, rd32(offset))
+            }
+            let a: [UInt8] = [0x82, 0xA0], i: [UInt8] = [0x82, 0xA2], u: [UInt8] = [0x82, 0xA4]
+            let maru: [UInt8] = [0x81, 0x42] // 。 may not begin a line
+            let open: [UInt8] = [0x81, 0x75] // 「 may not end a line
+            // あいう, room for two: a word break after the second character.
+            #expect(wrap(a + i + u, fit: 4) == (0, 4))
+            // あい。う: the break would strand 。 at a line's head, so it is
+            // pulled back a character, to after あ.
+            #expect(wrap(a + i + maru + u, fit: 4) == (0, 2))
+            // あ「い: 「 may not end a line, so the break is pulled back before
+            // it rather than after it.
+            #expect(wrap(a + open + i, fit: 4) == (0, 2))
         }
     }
 }
