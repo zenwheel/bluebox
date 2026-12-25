@@ -3,10 +3,15 @@
  * afp.c) appears as a volume of its own, kept in a cache folder that the
  * File Manager serves like any mounted folder.
  *
- * When the session opens, the volume's folders are made in the cache and
- * its files as placeholders of the right sizes, types and dates (so the
- * host's Open panel, which lists the cache itself, shows them all); a
- * file's forks come from the server the first time it is opened.  What the
+ * When the session opens, the volume's root is listed in the cache: its
+ * folders made and its files put there as placeholders of the right sizes,
+ * types and dates; each folder deeper is listed the first time a program
+ * looks into it (so the host's Open panel, which lists the cache itself,
+ * shows a folder's contents as it is opened).  A file's forks come from
+ * the server the first time it is opened.  A program searching the whole
+ * volume (PBCatSearch) finds its matches through the server's own
+ * FPCatSearch, which brings them into the cache without listing every
+ * folder (as_catsearch).  What the
  * program changes goes back to the server as it happens: a file's forks
  * and Finder information when a fork is written out or the information
  * set, new files and folders, deletions, renames and moves.
@@ -79,7 +84,6 @@ typedef struct {
 } share_node;
 
 #define MAX_PENDING 8192
-#define MAX_TREE_DIRS 2000 /* folders made at connection; deeper ones when looked into */
 
 typedef struct {
     bool used, atalk, failed;
@@ -394,7 +398,7 @@ static bool node_path(share *sh, const share_node *n, char *out, size_t size)
     return true;
 }
 
-static void build_tree(share *sh);
+static bool merge(share *sh, int di);
 static bool locate(share *sh, const char *path, uint32_t *dir, char *name, size_t n);
 static void check_volume(share *sh);
 
@@ -436,20 +440,10 @@ static bool connected(share *sh)
         sh->have_vol_date = true;
     }
     sh->polled_ns = machine_time_ns();
-    add_dir(sh, sh->root, 2);
-    build_tree(sh);
+    share_dir *rootd = add_dir(sh, sh->root, 2);
+    if (rootd)
+        merge(sh, (int)(rootd - sh->dirs)); /* only the root listed; each folder deeper when looked into */
     return true;
-}
-
-static bool merge(share *sh, int di);
-
-/* The whole tree at connection, breadth first (folders, and placeholders
- * for files), up to MAX_TREE_DIRS folders. */
-static void build_tree(share *sh)
-{
-    for (int i = 0; i < sh->ndirs && i < MAX_TREE_DIRS; i++)
-        if (sh->dirs[i].path[0] && !sh->dirs[i].filled)
-            merge(sh, i);
 }
 
 /* ---- placeholders ---- */
@@ -990,6 +984,112 @@ void appleshare_refresh_all(void)
     }
 }
 
+/* ---- whole-volume catalog search ---- */
+
+/* The cache path of a directory the server has by its ID, the folders
+ * along the way made in the cache (empty, so each is listed when it is
+ * looked into), so a match a search found in a folder not yet listed has
+ * somewhere to go.  False when it cannot be resolved. */
+static bool ensure_dir_path(share *sh, uint32_t id, int depth, char *out, size_t size)
+{
+    if (id == 2) {
+        snprintf(out, size, "%s", sh->root);
+        return true;
+    }
+    share_dir *d = dir_by_id(sh, id);
+    if (d) {
+        snprintf(out, size, "%s", d->path);
+        return true;
+    }
+    if (depth > 64)
+        return false; /* a parent chain longer than any real tree */
+    afp_entry e;
+    if (afp_stat_id(sh->s, sh->vol, id, true, &e) != 0)
+        return false;
+    char parent[1024];
+    if (!ensure_dir_path(sh, e.parent, depth + 1, parent, sizeof parent))
+        return false;
+    char hn[256];
+    host_name(e.name, hn, sizeof hn);
+    snprintf(out, size, "%s/%s", parent, hn);
+    if (mkdir(out, 0700) != 0 && errno != EEXIST)
+        return false;
+    add_dir(sh, out, id);
+    folder_info(out, &e);
+    node_note(sh, e.parent, &e);
+    return true;
+}
+
+/* An object a search matched, brought into the cache where it is on the
+ * server (a folder as an empty folder, a file as a placeholder), so an
+ * FSSpec for it resolves and its forks come when it is opened.  Its host
+ * path is put in out; false when it cannot be placed. */
+static bool materialize(share *sh, const afp_entry *e, char *out, size_t size)
+{
+    char parent[1024], hn[256];
+    if (!e->id || !ensure_dir_path(sh, e->parent, 0, parent, sizeof parent))
+        return false;
+    host_name(e->name, hn, sizeof hn);
+    snprintf(out, size, "%s/%s", parent, hn);
+    if (e->dir) {
+        if (mkdir(out, 0700) != 0 && errno != EEXIST)
+            return false;
+        add_dir(sh, out, e->id);
+        folder_info(out, e);
+        node_note(sh, e->parent, e);
+    } else if (fm_host_exists(out)) {
+        node_note(sh, e->parent, e); /* the program's own, or already cached */
+    } else if (write_placeholder(sh, out, e)) {
+        node_note(sh, e->parent, e);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+/* For PBCatSearch on an AppleShare volume: the objects whose name matches
+ * are found by the server's own FPCatSearch (one search of the whole
+ * volume, not a listing of every folder), brought into the cache and
+ * their host paths returned in *paths (malloc'd, each malloc'd; the caller
+ * frees them).  The File Manager applies the full search criteria to each,
+ * so a looser match here is safe.  True when the search was done on the
+ * server; false when it cannot be (no name, the volume busy, or the server
+ * has no FPCatSearch), and the caller walks the folders as before. */
+bool as_catsearch(const char *root, const uint8_t *name, int namelen, bool partial, char ***paths, int *count)
+{
+    *paths = NULL;
+    *count = 0;
+    share *sh = share_of(root);
+    if (!sh || sh->busy || namelen <= 0 || namelen > 31 || !connected(sh))
+        return false;
+    char nm[32];
+    memcpy(nm, name, (size_t)namelen);
+    nm[namelen] = 0;
+    afp_entry *e = NULL;
+    int n = 0;
+    if (afp_catsearch(sh->s, sh->vol, nm, partial, &e, &n) != 0) {
+        bb_free(e);
+        return false;
+    }
+    char **out = bb_calloc((size_t)(n ? n : 1), sizeof *out, BB_TAG(char *));
+    if (!out) {
+        bb_free(e);
+        return false;
+    }
+    sh->busy = true; /* the objects made are the server's, not the program's own changes */
+    int got = 0;
+    char path[1100];
+    for (int i = 0; i < n; i++)
+        if (materialize(sh, &e[i], path, sizeof path))
+            out[got++] = bb_strdup(path);
+    sh->busy = false;
+    bb_free(e);
+    *paths = out;
+    *count = got;
+    LOGF(LOG_IDLE, "AppleShare: %s: searched for \"%s\", %d matches\n", sh->root, nm, got);
+    return true;
+}
+
 /* ---- changes ---- */
 
 /* The AFP directory and MacRoman name of a host path in a share. */
@@ -1176,4 +1276,16 @@ void appleshare_after_resume(void)
             LOGF(LOG_IDLE, "resume: AppleShare: %s/%s is opened again on its next use\n", shares[i].server,
                  shares[i].volume);
         }
+}
+
+/* Before the machine sleeps (a hibernate snapshot): each open session
+ * tells its server with AFP's sleep notice, so the server holds the
+ * session for the sleep instead of timing it out; flag 1 asks for the
+ * longer time-out AFP 3 allows.  Harmless if the machine goes on after
+ * all: the next call wakes the session. */
+void appleshare_before_hibernate(void)
+{
+    for (int i = 0; i < MAX_SHARES; i++)
+        if (shares[i].used && shares[i].s)
+            afp_sleep(shares[i].s, 1);
 }

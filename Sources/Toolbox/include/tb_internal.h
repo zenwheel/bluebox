@@ -570,6 +570,13 @@ void as_idle(void); /* at event calls: idle sessions kept open, the server's not
  * the same for the folder it is (or was) in. */
 void as_refresh_dir(const char *host_dir);
 void as_refresh_parent(const char *path);
+/* A whole-volume catalog search (PBCatSearch) by name on an AppleShare
+ * volume: the matches are found by the server's FPCatSearch, brought into
+ * the cache and their host paths returned in *paths (malloc'd, each
+ * malloc'd; the caller frees them), so the File Manager need not walk and
+ * list every folder.  False when the server cannot search (the caller
+ * lists folders as before). */
+bool as_catsearch(const char *root, const uint8_t *name, int namelen, bool partial, char ***paths, int *count);
 /* Before the host's file panels, which list the cache folders themselves:
  * every folder listed again that is out of date. */
 void appleshare_refresh_all(void);
@@ -1912,6 +1919,7 @@ void network_close_sockets(void);
 void appletalk_after_resume(void);
 void xpp_after_resume(void);
 void appleshare_after_resume(void);
+void appleshare_before_hibernate(void); /* the sleep notice to each open AppleShare session */
 void mactcp_after_resume(void);
 void mactcp_close_sockets(void);
 void ot_before_hibernate(void);

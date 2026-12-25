@@ -5087,6 +5087,28 @@ typedef struct {
     uint32_t bits, want, found, skip, seen;
 } cat_search;
 
+/* A path looked at in a search: once past where the last call left off
+ * (ioCatPosition), matched against the criteria and added to the results.
+ * False once enough matches are found (the caller stops). */
+static bool cat_consider(cat_search *cs, const char *path)
+{
+    if (cs->seen++ < cs->skip)
+        return true;
+    gmemset(cs->rec, 0, 108);
+    cat_info_of_path(cs->rec, path);
+    put_name(cs->name, path);
+    uint8_t name[256];
+    int n = rd8(cs->name);
+    gget(name, cs->name + 1, (uint32_t)n);
+    if (cat_matches(cs->rec, name, n, cs->i1, cs->i2, cs->bits)) {
+        fm_spec_for_path(path, cs->matches + cs->found * FSSpec_SIZEOF);
+        cs->found++;
+        if (cs->found >= cs->want)
+            return false;
+    }
+    return true;
+}
+
 /* Depth first over a folder: false once enough matches are found. */
 static bool search_dir(cat_search *cs, const char *dir, int depth)
 {
@@ -5104,20 +5126,7 @@ static bool search_dir(cat_search *cs, const char *dir, int depth)
             continue; /* dot files and AppleDouble sidecars */
         char path[PATH_MAX];
         snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
-        if (cs->seen++ >= cs->skip) {
-            gmemset(cs->rec, 0, 108);
-            cat_info_of_path(cs->rec, path);
-            put_name(cs->name, path);
-            uint8_t name[256];
-            int n = rd8(cs->name);
-            gget(name, cs->name + 1, (uint32_t)n);
-            if (cat_matches(cs->rec, name, n, cs->i1, cs->i2, cs->bits)) {
-                fm_spec_for_path(path, cs->matches + cs->found * FSSpec_SIZEOF);
-                cs->found++;
-                if (cs->found >= cs->want)
-                    go_on = false;
-            }
-        }
+        go_on = cat_consider(cs, path);
         if (go_on && is_dir(path))
             go_on = search_dir(cs, path, depth + 1);
     }
@@ -5140,7 +5149,34 @@ int16_t tb_PBCatSearch(gaddr pb, bool async)
     cat_search cs = { .pb = pb, .rec = tb_NewPtr(108, false, true), .i1 = i1, .i2 = i2, .matches = matches,
                       .name = tb_NewPtr(256, false, true), .bits = rd32(pb + CS_Bits), .want = want,
                       .skip = rd32(pb + CS_Position) };
-    bool done = search_dir(&cs, m ? m->root : root_path, 0);
+    const char *vroot = m ? m->root : root_path;
+    /* On an AppleShare volume a search by name is done by the server's own
+     * FPCatSearch, which brings the matches into the cache and gives their
+     * paths back; the matches are considered in turn (the full criteria
+     * applied) rather than by walking and listing every folder. */
+    char **matched = NULL;
+    int nmatched = 0;
+    bool share_search = false;
+    if ((cs.bits & (fsSBPartialName | fsSBFullName)) && as_is_share_path(vroot)) {
+        gaddr np = rd32(i1 + IOParam_ioNamePtr_off);
+        int nlen = np ? rd8(np) : 0;
+        if (nlen > 0) {
+            uint8_t nm[256];
+            gget(nm, np + 1, (uint32_t)nlen);
+            share_search = as_catsearch(vroot, nm, nlen, cs.bits & fsSBPartialName, &matched, &nmatched);
+        }
+    }
+    bool done;
+    if (share_search) {
+        done = true;
+        for (int i = 0; i < nmatched && done; i++)
+            done = cat_consider(&cs, matched[i]) || i + 1 == nmatched;
+        for (int i = 0; i < nmatched; i++)
+            bb_free(matched[i]);
+        bb_free(matched);
+    } else {
+        done = search_dir(&cs, vroot, 0);
+    }
     tb_DisposePtr(cs.rec);
     tb_DisposePtr(cs.name);
     wr32(pb + CS_ActCount, cs.found);

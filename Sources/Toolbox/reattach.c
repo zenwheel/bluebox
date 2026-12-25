@@ -138,6 +138,7 @@ static void capture_begin(void)
     hostgl_before_hibernate();
     qt_movies_before_hibernate(); /* where VLC has the movies it plays */
     ot_before_hibernate();
+    appleshare_before_hibernate(); /* each AppleShare session told the client is sleeping */
     /* BLUEBOX_HIBERNATE_SCAN=1: what the snapshot holds of the host's memory
      * (and any pointer the map misses), listed first. */
     const char *scan = getenv("BLUEBOX_HIBERNATE_SCAN");

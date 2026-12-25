@@ -25,6 +25,7 @@ final class AFPStub {
     @Locked var nextFork: UInt16 = 1
     @Locked var versions: Set<String> = ["AFP2.2", "AFPVersion 2.1"]
     @Locked var commands: [UInt8] = []
+    @Locked var enumerated: [UInt32] = [] // the directories FPEnumerate was called on
     @Locked var reads = 0
     @Locked var writes = 0
     @Locked var volumeDate: UInt32 = 366 * 86400
@@ -120,6 +121,7 @@ final class AFPStub {
         case 9: // FPEnumerate
             let dir = u32(c, 4), fb = UInt16(u16(c, 8)), db = UInt16(u16(c, 10))
             let count = u16(c, 12), start = u16(c, 14)
+            enumerated.append(dir)
             guard nodes[dir]?.dir == true else { return (-5018, []) }
             let all = children(dir)
             if start > all.count { return (-5018, []) }
@@ -208,6 +210,41 @@ final class AFPStub {
             nodes[id]!.parent = to
             if !new.isEmpty { nodes[id]!.name = new }
             return (0, [])
+        case 122: return (0, []) // FPZzzzz: the sleep notice, accepted
+        case 43: // FPCatSearch: the whole volume, matched by long name
+            let reqMatches = Int(u32(c, 4))
+            let start = Int(u32(c, 12)) // our position: an index into the sorted matches
+            let fb = UInt16(u16(c, 28)), db = UInt16(u16(c, 30))
+            let rbitmap = u32(c, 32)
+            let partial = (rbitmap & 0x8000_0000) != 0
+            // Spec1: a 2-byte offset (from the spec's start) to the Pascal name.
+            let namePos = 38 + u16(c, 38)
+            let nlen = Int(c[namePos])
+            let want = Array(c[(namePos + 1)..<(namePos + 1 + nlen)])
+            func low(_ b: [UInt8]) -> [UInt8] { b.map { $0 >= 65 && $0 <= 90 ? $0 + 32 : $0 } }
+            let wl = low(want)
+            func hit(_ id: UInt32) -> Bool {
+                let nm = low(nodes[id]!.name)
+                if !partial { return nm == wl }
+                if wl.isEmpty { return true }
+                if nm.count < wl.count { return false }
+                for k in 0...(nm.count - wl.count) where Array(nm[k..<(k + wl.count)]) == wl { return true }
+                return false
+            }
+            let hits = nodes.keys.filter { $0 != 2 && hit($0) }.sorted()
+            let page = Array(hits[min(start, hits.count)...].prefix(min(reqMatches, 2))) // two a page: the client asks again
+            var recs = [UInt8]()
+            for id in page {
+                let isDir = nodes[id]!.dir
+                var rec: [UInt8] = [0, isDir ? 0x80 : 0] + params(id, isDir ? db : fb)
+                if rec.count & 1 != 0 { rec.append(0) }
+                rec[0] = UInt8(rec.count)
+                recs += rec
+            }
+            let next = start + page.count
+            let done = next >= hits.count
+            let pos = be32(UInt32(next)) + [UInt8](repeating: 0, count: 12)
+            return (done ? -5009 : 0, pos + be16(Int(fb)) + be16(Int(db)) + be32(UInt32(page.count)) + recs)
         default: return (-5024, [])
         }
     }
@@ -674,6 +711,44 @@ extension BlueBox {
             #expect(asp.closed)
             #expect(afp_connect_atalk("Nobody:AFPServer@*", nil, nil, &err, 256) == nil)
         }
+
+        func search(_ s: OpaquePointer, _ vol: UInt16, _ name: [UInt8], partial: Bool) -> [[UInt8]] {
+            var p: UnsafeMutablePointer<afp_entry>? = nil
+            var n: Int32 = 0
+            #expect(afp_catsearch(s, vol, cstr(name), partial, &p, &n) == 0)
+            defer { bb_free(p) }
+            return (0..<Int(n)).map { self.name(p![$0]) }
+        }
+
+        /// FPCatSearch across the whole volume (name, partial or full, paged
+        /// two at a time) and FPZzzzz, the sleep notice.
+        @Test func catalogSearchAndSleep() {
+            let afp = AFPStub()
+            afp.nodes[21] = AFPStub.Node(name: Array("ReadMe2".utf8), parent: 17, dir: false) // in Folder
+            afp.nodes[22] = AFPStub.Node(name: Array("Reading".utf8), parent: 2, dir: true)    // a third match: two pages
+            let dsi = DSIStub(afp)
+            defer { dsi.thread.finish() }
+            var err = [CChar](repeating: 0, count: 256)
+            guard let s = afp_connect_tcp("127.0.0.1:\(dsi.port)", nil, nil, &err, 256) else {
+                #expect(Bool(false), "\(String(cString: err))")
+                return
+            }
+            var vol: UInt16 = 0
+            #expect(afp_open_volume(s, "StubVol", &vol) == 0)
+            // "Read" as a substring: ReadMe (root), ReadMe2 (Folder), Reading (root).
+            let partial = Set(search(s, vol, Array("Read".utf8), partial: true).map { String(decoding: $0, as: UTF8.self) })
+            #expect(partial == ["ReadMe", "ReadMe2", "Reading"])
+            #expect(afp.commands.filter { $0 == 43 }.count >= 2) // three matches, two a page
+            // The whole name: ReadMe alone, not ReadMe2 or Reading.
+            let full = search(s, vol, Array("ReadMe".utf8), partial: false)
+            #expect(full.count == 1 && full[0] == Array("ReadMe".utf8))
+            // A name nothing has.
+            #expect(search(s, vol, Array("Nowhere".utf8), partial: true).isEmpty)
+            // The sleep notice is sent and accepted.
+            #expect(afp_sleep(s, 1) == 0)
+            #expect(afp.commands.contains(122))
+            afp_close(s)
+        }
     }
 }
 
@@ -929,6 +1004,62 @@ extension BlueBox {
             #expect(afp.commands.filter { $0 == 38 }.count == 1) // FPGetSrvrMsg
             #expect(listing(vref, 2) == ["Late", "Mine", "Read Me Now", "Stuff"])
             #expect(dsi.attentionsAcknowledged >= 2)
+        }
+
+        /// A folder is listed only when it is looked into (not the whole
+        /// tree at connection), and PBCatSearch over the volume finds its
+        /// matches through the server's FPCatSearch without listing every
+        /// folder.
+        @Test func lazyFillAndServerCatalogSearch() {
+            let afp = AFPStub()
+            afp.nodes[70] = AFPStub.Node(name: Array("Deep".utf8), parent: 17, dir: true)       // inside Folder
+            afp.nodes[71] = AFPStub.Node(name: Array("Target".utf8), parent: 70, dir: false, data: [1, 2, 3, 4])
+            let dsi = DSIStub(afp)
+            defer { machine_close_appleshares(); dsi.thread.finish() }
+            var err = [CChar](repeating: 0, count: 256)
+            #expect(machine_mount_appleshare("tcp:127.0.0.1:\(dsi.port)/StubVol", &err, err.count), "\(String(cString: err))")
+            _ = launchTestApp()
+            _ = initToolbox()
+            let spec = tb_NewPtr(70, false, true)
+            #expect(tb_FSMakeFSSpec(-2, 2, pstr(Array("ReadMe".utf8)), spec) == 0)
+            let vref = Int16(bitPattern: rd16(spec))
+
+            // Lazy fill: the root is listed, but Folder and the folder below
+            // it are not until a program looks into them.
+            #expect(afp.enumerated.contains(2))
+            #expect(!afp.enumerated.contains(17) && !afp.enumerated.contains(70))
+
+            // A whole-volume search for "Target" (full name): found two
+            // folders deep through FPCatSearch, with no folder listed for it.
+            let before = afp.enumerated
+            let i1 = tb_NewPtr(Int32(CInfoPBRec_SIZEOF), false, true)
+            let i2 = tb_NewPtr(Int32(CInfoPBRec_SIZEOF), false, true)
+            wr32(i1 + UInt32(IOParam_ioNamePtr_off), pstr(Array("Target".utf8)))
+            let matches = tb_NewPtr(70 * 8, false, true)
+            let pb = tb_NewPtr(128, false, true)
+            wr16(pb + UInt32(IOParam_ioVRefNum_off), UInt16(bitPattern: vref))
+            wr32(pb + 24, matches) // ioMatchPtr
+            wr32(pb + 28, 8)       // ioReqMatchCount
+            wr32(pb + 36, 2)       // ioSearchBits = fsSBFullName
+            wr32(pb + 40, i1)      // ioSearchInfo1
+            wr32(pb + 44, i2)      // ioSearchInfo2
+            #expect(tb_PBCatSearch(pb, false) == -39) // eofErr: the whole volume in one call
+            #expect(rd32(pb + 32) == 1)               // ioActMatchCount: Target alone
+            let nameP = matches + 6                   // the FSSpec's name (vRefNum 2 + parID 4)
+            #expect((0..<Int(rd8(nameP))).map { rd8(nameP + 1 + UInt32($0)) } == Array("Target".utf8))
+            #expect(afp.commands.contains(43))        // FPCatSearch was used
+            #expect(afp.enumerated == before)         // no folder listed for the search
+
+            // The match opens and reads its data from the server.
+            #expect(tb_FSMakeFSSpec(vref, 2, pstr(Array(":Folder:Deep:Target".utf8)), spec) == 0)
+            let ref = tb_NewPtr(2, false, true)
+            #expect(tb_FSpOpenDF(spec, 1, ref) == 0)
+            #expect(readAll(Int16(bitPattern: rd16(ref)), 8) == [1, 2, 3, 4])
+            #expect(tb_PBClose(io(Int16(bitPattern: rd16(ref)), 0, 0), false) == 0)
+
+            // Before the machine sleeps, the sleep notice goes to the server.
+            appleshare_before_hibernate()
+            #expect(afp.commands.contains(122))
         }
     }
 }

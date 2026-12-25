@@ -22,6 +22,12 @@ afp_session *afp_connect_tcp(const char *host, const char *user, const char *pas
 afp_session *afp_connect_atalk(const char *nbp_name, const char *user, const char *password, char *err,
                                size_t errlen);
 void afp_close(afp_session *s);
+/* Tell the server the client is going to sleep (FPZzzzz, AFP 2.3 and on):
+ * the server keeps the session (and any forks it is holding) alive for a
+ * while, so a client that suspends and resumes need not log in again.
+ * flags: 1 to ask for the longer time-out AFP 3 allows (SleepState), 0 the
+ * plain notice.  -5024 kFPCallNotSupported where the server has none. */
+int afp_sleep(afp_session *s, uint32_t flags);
 /* Keep an idle session open: call every few seconds (it sends a tickle
  * when nothing has gone to the server for 30 seconds); servers close
  * sessions not heard from in about two minutes.  A lost session is opened
@@ -66,6 +72,13 @@ typedef struct {
 
 /* A directory's contents (2 is a volume's root); *entries malloc'd. */
 int afp_list(afp_session *s, uint16_t vol, uint32_t dir, afp_entry **entries, int *count);
+/* Every file and directory on the whole volume whose long name matches
+ * `name` (a substring of the name when partial, the whole name otherwise),
+ * found by the server in one search (FPCatSearch, AFP 2.1 and on) rather
+ * than by listing each folder.  *entries malloc'd; the search is paged
+ * through for its whole result.  -5024 kFPCallNotSupported where the
+ * server has no FPCatSearch. */
+int afp_catsearch(afp_session *s, uint16_t vol, const char *name, bool partial, afp_entry **entries, int *count);
 /* One file or directory by name in a directory. */
 int afp_stat(afp_session *s, uint16_t vol, uint32_t dir, const char *name, afp_entry *out);
 /* An object by its ID wherever it is now: a directory by its ID, a file by

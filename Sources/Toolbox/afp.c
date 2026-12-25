@@ -62,8 +62,11 @@ enum {
     FPCloseVol = 2, FPCloseFork = 4, FPCreateDir = 6, FPCreateFile = 7, FPDelete = 8, FPEnumerate = 9,
     FPGetSrvrParms = 16, FPGetVolParms = 17, FPLogin = 18, FPLogout = 20, FPMoveAndRename = 23, FPOpenVol = 24,
     FPOpenFork = 26, FPRead = 27, FPRename = 28, FPSetForkParms = 31, FPWrite = 33, FPGetFileDirParms = 34,
-    FPSetFileDirParms = 35, FPGetSrvrMsg = 38, FPResolveID = 41,
+    FPSetFileDirParms = 35, FPGetSrvrMsg = 38, FPResolveID = 41, FPCatSearch = 43, FPZzzzz = 122,
 };
+/* FPCatSearch's request bitmap: which fields are matched, and (bit 31) the
+ * long name matched as a substring rather than whole. */
+enum { CS_PARTIAL_NAME = 0x80000000u };
 /* File and directory bitmaps */
 enum {
     B_ATTR = 0x1, B_PARENT = 0x2, B_CREATE = 0x4, B_MODIFY = 0x8, B_BACKUP = 0x10, B_FINDER = 0x20,
@@ -562,6 +565,19 @@ void afp_idle(afp_session *s)
     }
 }
 
+/* FPZzzzz: the sleep notice.  A session that has already dropped has
+ * nothing to keep alive, so it is not opened again just to say so. */
+int afp_sleep(afp_session *s, uint32_t flags)
+{
+    if (!s || !s->alive)
+        return kFPSessClosed;
+    block k = { .n = 0 };
+    p8(&k, FPZzzzz);
+    p8(&k, 0);
+    p32(&k, flags);
+    return call(s, &k, NULL);
+}
+
 int afp_attentions(afp_session *s, uint16_t *codes, int max)
 {
     if (!s)
@@ -875,6 +891,94 @@ static int list(afp_session *s, uint16_t vol, uint32_t dir, afp_entry **entries,
 int afp_list(afp_session *s, uint16_t vol, uint32_t dir, afp_entry **entries, int *count)
 {
     RETRYING(s, list(s, vol, dir, entries, count));
+}
+
+/* A whole-volume search by long name, paged through with the 16-byte
+ * catalog position (zero to begin; the server returns where to go on and
+ * kFPEOFErr when the search is done).  The matches are packed as
+ * FPEnumerate's entries are (a length byte, a FileDir byte, the
+ * parameters), after a reply header of the position, the two result
+ * bitmaps and the count. */
+static int catsearch(afp_session *s, uint16_t vol, const char *name, bool partial, afp_entry **entries, int *count)
+{
+    *entries = NULL;
+    *count = 0;
+    int cap = 0, got = 0;
+    afp_entry *v = NULL;
+    uint8_t pos[16] = { 0 };
+    size_t namelen = strlen(name);
+    if (namelen > 31)
+        namelen = 31;
+    for (;;) {
+        block k = { .n = 0 };
+        p8(&k, FPCatSearch);
+        p8(&k, 0);
+        p16(&k, vol);
+        p32(&k, 200); /* matches a page */
+        p32(&k, 0);   /* reserved */
+        memcpy(k.b + k.n, pos, 16);
+        k.n += 16;
+        p16(&k, FILE_BITMAP); /* the parameters wanted for each match */
+        p16(&k, DIR_BITMAP);
+        p32(&k, (uint32_t)B_LONGNAME | (partial ? CS_PARTIAL_NAME : 0u)); /* matched by name */
+        /* Spec1 carries the name to match; its long-name slot is a 2-byte
+         * offset (from the spec's start) to the Pascal name after it.
+         * Spec2 (masks and upper bounds) carries no name. */
+        p8(&k, (int)(2 + 1 + namelen)); /* Spec1 data length */
+        p8(&k, 0);                      /* pad after the one-byte length */
+        p16(&k, 2);                     /* the name is two bytes on */
+        p8(&k, (int)namelen);
+        memcpy(k.b + k.n, name, namelen);
+        k.n += (int)namelen;
+        p8(&k, 2); /* Spec2 data length: the offset slot alone */
+        p8(&k, 0);
+        p16(&k, 0); /* no name in Spec2 */
+        int n, r = call(s, &k, &n);
+        if (r != 0 && r != kFPEOFErr) {
+            bb_free(v);
+            return r; /* -5024 where the server has no FPCatSearch */
+        }
+        if (n < 24) { /* position (16), the two bitmaps (4), the count (4) */
+            bb_free(v);
+            return kFPMiscErr;
+        }
+        memcpy(pos, s->buf, 16);
+        uint16_t fb = g16(s->buf + 16), db = g16(s->buf + 18);
+        uint32_t act = g32(s->buf + 20);
+        const uint8_t *p = s->buf + 24, *end = s->buf + n;
+        for (uint32_t i = 0; i < act && p + 2 <= end; i++) {
+            int len = p[0];
+            if (len < 2 || p + len > end)
+                break;
+            if (got == cap) {
+                cap = cap ? cap * 2 : 64;
+                afp_entry *nv = bb_realloc(v, sizeof *v * (size_t)cap, BB_TAG(afp_entry));
+                if (!nv) {
+                    bb_free(v);
+                    return kFPMiscErr;
+                }
+                v = nv;
+            }
+            bool isdir = (p[1] & 0x80) != 0;
+            if (parse_params(p + 2, len - 2, isdir, isdir ? db : fb, &v[got]))
+                got++;
+            p += len;
+        }
+        if (r == kFPEOFErr || !act)
+            break; /* done, or no progress */
+    }
+    *entries = v;
+    *count = got;
+    return 0;
+}
+
+int afp_catsearch(afp_session *s, uint16_t vol, const char *name, bool partial, afp_entry **entries, int *count)
+{
+    *entries = NULL;
+    *count = 0;
+    if (!name || !name[0] || !name_ok(name))
+        return kFPParmErr;
+    RETRYING(s, catsearch(s, vol, name, partial, entries, count));
 }
 
 static int stat_entry(afp_session *s, uint16_t vol, uint32_t dir, const char *name, afp_entry *out)
