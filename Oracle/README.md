@@ -164,6 +164,107 @@ version and leaves no state behind. The prefs still point extfs at an empty
 `run/<Probe>/share` so a 7.5+ image never sees the whole host disk (the Unix
 default is `/`).
 
+## 5. BBProbe: the drawing / numeric / text oracle
+
+`Tests/Probes/BBProbe/` (68k) and `Tests/Probes/PPC/PPCBBProbe/` (PowerPC,
+CFM) build **one** probe from **one** source — `BBProbe/probe.c` + `probe.r`
+— the way SFHooks/PPCSFHooks do. It is the oracle for the gated PLAN item
+"what Blue Box draws of Apple's own": a battery of deterministic probes whose
+log becomes a committed `expected-<env>.txt` baseline that a Swift test diffs
+Blue Box against.
+
+What it captures, each line `name value...`, CR-terminated, with **no**
+addresses, handles, times or random values, so two runs on the same OS are
+byte-identical:
+
+- `== env` — a Gestalt header so every captured log self-identifies: machine
+  type, system version, QuickDraw version/features, Font Manager, ColorSync,
+  Script Manager, FPU, native CPU, A/UX and ROM version. No serial or other
+  user-identifying value.
+- `== draw` (the primary batch) — each case rendered into a **fixed-depth
+  offscreen GWorld** (never the live screen, which is 1-bit on the SE/30 and
+  8-bit+ on the G4), captured at depth 1 **and** depth 8. Each line gives a
+  CRC-32 over the rows trimmed to `width*depth` bits (rowBytes padding
+  excluded, so it is deterministic), a coarse 4×4 downsample `sig` (one byte
+  per cell, so a diff localises where drawings differ) and a few sampled
+  pixels. Cases: the 38 standard QuickDraw patterns + the five std patterns;
+  composed primitives (Frame/Paint/RoundRect/Arc/Poly, pen sizes); lines under
+  each PenMode; **fonts** — Chicago/Geneva/Monaco/New York/Times/Symbol at
+  fixed sizes, each in plain/bold/italic/underline/outline/shadow/condense/
+  extend, plus the full MacRoman 0x80–0xFF range per font (the missing-glyph
+  oracle, e.g. Key Caps's F-key boxes); an embedded `ICON` and the system
+  stop/note/caution icons; `DrawPicture` at 1×, 2× and 1.5× (the Scrapbook
+  picture-scaling item). Controls (CDEF) and window frames (WDEF 0/1,
+  dBox/plainDBox/altDBox, active and inactive) can only be had from the live
+  screen, so they are drawn on screen and `CopyBits`-ed into a fixed-depth
+  GWorld; those lines are tagged `screend<n>` with the live screen depth.
+  Degrades to a depth-1 offscreen `BitMap` where Color QuickDraw is absent.
+- `== text` — Script Manager: `UppercaseText`/`LowercaseText`/
+  `StripDiacritics` over the MacRoman high range, `IUCompString`/`IUMagString`
+  collation of accented strings (the HFS/Finder sort-order oracle),
+  `TruncString`. The Text Encoding Converter is logged `skipped` because it is
+  a CFM-only library with no 68k import stub in this Retro68 toolchain, so one
+  shared 68k+PPC source cannot link it.
+- `== color` — `Color2Index`/`Index2Color` against the default 8-bit CLUT and
+  `SetCPixel`/`GetCPixel` round-trips in an 8-bit GWorld; the ColorSync
+  version is pinned, but the CMM matching calls are a PowerPC CFM import that
+  would stop the app loading where ColorSync is absent, so they are logged
+  `skipped`.
+- `== numeric` — SANE/IEEE: a fixed table of transcendental and edge-case
+  results (sqrt, exp, log, sin, cos, pow, 1/3, inf, nan, smallest subnormal,
+  int↔float) as exact IEEE **double bit patterns** (hex, big-endian hi word
+  first), not decimals.
+- `== traps` — a few pinned Gestalt selectors and error codes.
+
+### Headless vs hand-run
+
+Full Toolbox init (InitGraf … InitCursor); the probe draws.
+
+- **Headless / automated** — if a file named `AutoShutDown` sits beside the
+  app, every batch runs with no interaction, `BBProbe.out` is written beside
+  the app, and `ShutDwnPower` ends the run. This is how `run-probe.sh` and the
+  Blue Box test (`Tests/ToolboxTests/BBProbeTests.swift`) drive it.
+- **By hand** — otherwise a small window shows each batch name as it runs (so
+  a slow SE/30 shows progress); after `BBProbe.out` is written beside the app,
+  `StandardPutFile` ("Save the BBProbe log:", default `BBProbe.out`) lets the
+  log be saved onto any volume — a shared folder, a Zip, a floppy — then the
+  program quits.
+
+### Building
+
+```sh
+RETRO68=~/Developer/classic-oracle/Retro68-build Tests/Probes/build.sh       # 68k
+RETRO68=~/Developer/classic-oracle/Retro68-build Tests/Probes/PPC/build.sh   # PowerPC
+```
+
+Output lands in `.cache/probes/BBProbe/BBProbe.bin` (MacBinary) and
+`.cache/ppc-probes/PPCBBProbe/PPCBBProbe.bin`, each with its AppleDouble
+`.ad` + `%….ad` pair.
+
+### Capture → commit → diff workflow
+
+1. Copy the right `.bin` to the machine (68k for the SE/30; PowerPC for the
+   PowerBook G4, the 603e and SheepShaver). On SheepShaver and real hardware,
+   double-click it, let it run (watch the window on a slow Mac), and save the
+   log with the Save dialog onto a shared volume. The automated oracle path
+   (`Oracle/run-probe.sh`) does the same headlessly by dropping `AutoShutDown`
+   beside it.
+2. Commit the captured log as `Tests/Probes/BBProbe/expected-<env>.txt`, e.g.
+   `expected-sheepshaver-os9.txt`, `expected-real-se30-sys71.txt`,
+   `expected-real-g4-os9.txt`.
+3. `BBProbeTests.swift` already runs the probe headless under Blue Box and
+   checks every batch is present; once a baseline is committed, its
+   `diffExpected` helper and `TODO` make a line-for-line diff test a small
+   addition. A diff turns "we don't know what a real Mac does here" into a
+   concrete assertion.
+
+Note: the `.bin` for a 68k capture is built by `Tests/Probes/build.sh`, which
+also builds the older MemRsrc probe; MemRsrc includes `<Multiverse.h>`, which
+is absent when the toolchain is built against Apple's Universal Interfaces (as
+on this machine), so build just BBProbe with
+`cmake --build .cache/probes --target BBProbe_APPL` there until MemRsrc is
+reconciled with that toolchain.
+
 ## Status
 
 Working (2026-10-12):
