@@ -8,3 +8,5 @@ add_subdirectory(PPCHello)
 add_subdirectory(PPCSFHooks)
 
 add_subdirectory(PPCBBProbe)
+
+add_subdirectory(PPCTextColor)

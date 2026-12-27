@@ -204,12 +204,13 @@ byte-identical:
   collation of accented strings (the HFS/Finder sort-order oracle),
   `TruncString`. The Text Encoding Converter is logged `skipped` because it is
   a CFM-only library with no 68k import stub in this Retro68 toolchain, so one
-  shared 68k+PPC source cannot link it.
+  shared 68k+PPC source cannot link it — it is covered by the PowerPC-only
+  PPCTextColor probe (§6).
 - `== color` — `Color2Index`/`Index2Color` against the default 8-bit CLUT and
   `SetCPixel`/`GetCPixel` round-trips in an 8-bit GWorld; the ColorSync
   version is pinned, but the CMM matching calls are a PowerPC CFM import that
   would stop the app loading where ColorSync is absent, so they are logged
-  `skipped`.
+  `skipped` — they are covered by the PowerPC-only PPCTextColor probe (§6).
 - `== numeric` — SANE/IEEE: a fixed table of transcendental and edge-case
   results (sqrt, exp, log, sin, cos, pow, 1/3, inf, nan, smallest subnormal,
   int↔float) as exact IEEE **double bit patterns** (hex, big-endian hi word
@@ -264,6 +265,44 @@ is absent when the toolchain is built against Apple's Universal Interfaces (as
 on this machine), so build just BBProbe with
 `cmake --build .cache/probes --target BBProbe_APPL` there until MemRsrc is
 reconciled with that toolchain.
+
+## 6. PPCTextColor: the PowerPC-only Text Encoding Converter / ColorSync oracle
+
+`Tests/Probes/PPC/PPCTextColor/` is a **PowerPC-only** companion to BBProbe. It
+covers the two oracle batches BBProbe's single shared source has to log
+`skipped`, because each is a CFM import library with no 68k stub in this Retro68
+toolchain and linking it would stop the one BBProbe app loading where the
+library is absent:
+
+- `== tec` — the Text Encoding Converter (`TECCreateConverter` /
+  `TECConvertText`, `TextEncodingConverter`): Mac Roman → Unicode (16-bit,
+  big-endian), Unicode → Mac Roman, Mac Roman → ISO Latin-1, ISO Latin-1 →
+  Unicode, and Mac Roman → Shift-JIS, each as byte-for-byte hex, with any
+  fallback flagged.
+- `== cmm` — ColorSync's colour-matching CMM (`CMGetColorSyncVersion`,
+  `CMGetDefaultProfileBySpace`, `NCWNewColorWorld` / `CWMatchColors`,
+  `ColorSyncLib`): a fixed set of RGB colours matched RGB → CMYK through the
+  default profiles, and RGB → RGB through the system profile (the CMM's
+  rounding on a round trip).
+
+Every call checks its status and logs `unavailable` / `err N` instead of faking
+a result or crashing, so the probe runs to the end wherever the Text Encoding
+Converter or ColorSync is older or absent (a 68k SE/30 has neither; it is a
+PowerPC probe and is not run there). Headless (`AutoShutDown`) and hand-run
+(progress window + `StandardPutFile` "Save the PPCTextColor log:", default
+`PPCTextColor.out`) behave exactly as BBProbe's.
+
+Build it with the PowerPC toolchain (it links `TextEncodingConverter` and
+`ColorSyncLib`):
+
+```sh
+RETRO68=~/Developer/classic-oracle/Retro68-build Tests/Probes/PPC/build.sh
+```
+
+Output lands in `.cache/ppc-probes/PPCTextColor/PPCTextColor.bin` with its
+AppleDouble `.ad` + `%….ad` pair. Capture → commit → diff is the same workflow
+as BBProbe (§5): run it on the PowerBook G4, the 603e machine and SheepShaver,
+and commit the log as `Tests/Probes/PPC/PPCTextColor/expected-<env>.txt`.
 
 ## Status
 

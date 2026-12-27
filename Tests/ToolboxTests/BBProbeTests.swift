@@ -24,34 +24,33 @@ extension BlueBox {
         /// Copy the probe's AppleDouble pair into a folder of its own, drop an
         /// "AutoShutDown" file beside it, boot, launch and run it to its
         /// ShutDwnPower, and read the log it wrote beside itself.
-        func runProbe(_ data: URL, _ sidecar: URL) throws -> Result {
+        func runProbe(_ name: String, _ data: URL, _ sidecar: URL) throws -> Result {
             let dir = tempDir()
-            let app = dir.appendingPathComponent("BBProbe")
+            let app = dir.appendingPathComponent(name)
             try FileManager.default.copyItem(at: data, to: app)
-            try FileManager.default.copyItem(at: sidecar, to: dir.appendingPathComponent("._BBProbe"))
+            try FileManager.default.copyItem(at: sidecar, to: dir.appendingPathComponent("._" + name))
             FileManager.default.createFile(atPath: dir.appendingPathComponent("AutoShutDown").path,
                                            contents: Data())
             bootMachine()
             machine_set_file_handler(nil, nil)
             var err = [CChar](repeating: 0, count: 256)
             #expect(machine_launch(app.path, &err, err.count), "\(String(cString: err))")
-            // BBProbe renders many offscreen GWorlds and whole font ranges, so
-            // it runs far longer than the single-line probes; run in chunks to
-            // its ShutDwnPower, with a generous cap so a hang cannot wedge the
-            // suite.
+            // The probes render many offscreen GWorlds and whole font ranges, so
+            // they run far longer than the single-line probes; run in chunks to
+            // ShutDwnPower, with a generous cap so a hang cannot wedge the suite.
             var chunks = 0
             while !machine_halted() && chunks < 2000 {
                 _ = machine_run(10_000_000)
                 chunks += 1
             }
-            let log = try String(contentsOf: dir.appendingPathComponent("BBProbe.out"), encoding: .macOSRoman)
+            let log = try String(contentsOf: dir.appendingPathComponent(name + ".out"), encoding: .macOSRoman)
             return Result(output: log, reason: String(cString: machine_halt_reason()))
         }
 
-        func builtDir() -> URL {
+        func builtDir(_ relative: String = ".cache/probes/BBProbe") -> URL {
             URL(fileURLWithPath: #filePath).deletingLastPathComponent()
                 .deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent(".cache/probes/BBProbe")
+                .appendingPathComponent(relative)
         }
 
         @Test func producesAllBatches() throws {
@@ -62,7 +61,7 @@ extension BlueBox {
             // skip cleanly when it has not been built.
             guard FileManager.default.fileExists(atPath: sidecar.path) else { return }
 
-            let r = try runProbe(data, sidecar)
+            let r = try runProbe("BBProbe", data, sidecar)
 
             // The run ended at ShutDwnPower, which halts as an ExitToShell.
             #expect(r.reason.hasPrefix("ExitToShell"), "halt: \(r.reason)")
@@ -87,6 +86,37 @@ extension BlueBox {
 
             // Non-trivial: hundreds of draw lines plus the other batches.
             #expect(r.output.count > 4000, "log too small: \(r.output.count) bytes")
+        }
+
+        /// PPCTextColor, the PowerPC-only companion probe (Tests/Probes/PPC/
+        /// PPCTextColor) covering the Text Encoding Converter and ColorSync CMM
+        /// that the shared BBProbe source must skip.  It is a CFM PowerPC app;
+        /// Blue Box runs it headless exactly like BBProbe.  Confirms it runs to
+        /// ShutDwnPower, emits both batches, and that the Text Encoding
+        /// Converter actually converted (Mac Roman "ABC " -> UTF-16).
+        @Test func producesTextColorBatches() throws {
+            let built = builtDir(".cache/ppc-probes/PPCTextColor")
+            let data = built.appendingPathComponent("PPCTextColor.ad")
+            let sidecar = built.appendingPathComponent("%PPCTextColor.ad")
+            // Built out of tree by Tests/Probes/PPC/build.sh; skip if not built.
+            guard FileManager.default.fileExists(atPath: sidecar.path) else { return }
+
+            let r = try runProbe("PPCTextColor", data, sidecar)
+
+            #expect(r.reason.hasPrefix("ExitToShell"), "halt: \(r.reason)")
+            #expect(r.output.hasPrefix("PPCTextColor v1"), "head: \(r.output.prefix(40))")
+            for marker in ["== tec", "== cmm", "== end"] {
+                #expect(r.output.contains(marker), "missing \(marker)")
+            }
+            // The Text Encoding Converter ran and converted: Mac Roman "ABC "
+            // becomes big-endian UTF-16 0041 0042 0043 0020.  (A create/convert
+            // failure would log "tec roman_to_unicode create_err"/"convert_err"
+            // instead, so this also pins that TEC is wired up under Blue Box.)
+            #expect(r.output.contains("tec roman_to_unicode 24 0041004200430020"),
+                    "TEC did not convert: \(r.output.split(separator: "\r").first { $0.hasPrefix("tec roman_to_unicode") } ?? "<none>")")
+            // ColorSync answered its version (a four-hex-digit word).
+            let cmv = r.output.split(separator: "\r").first { $0.hasPrefix("cmm version ") }
+            #expect(cmv != nil, "no cmm version line")
         }
 
         // TODO: diff against captured real-HW/SheepShaver logs once supplied.

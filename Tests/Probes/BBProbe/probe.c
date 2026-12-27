@@ -549,11 +549,20 @@ static void drawPictCase(const char *name, short w, short h, int depth)
 
 static const BitMap *gwBits(GWorldPtr g) { return (const BitMap *)*(Handle)GetGWorldPixMap(g); }
 
-static void captureScreenRect(const char *name, const BitMap *src, const Rect *srcR, int depth)
+/*
+ * Copy srcR (in srcPort's pixmap coordinates) into a fixed-depth GWorld and
+ * record it.  The source PixMap handle is dereferenced only here, after
+ * NewGWorld, and locked across the CopyBits: a BitMap pointer taken from a
+ * relocatable PixMap handle before NewGWorld goes stale when that allocation
+ * compacts the heap, which captured every control below the first as blank.
+ */
+static void captureScreenRect(const char *name, CGrafPtr srcPort, const Rect *srcR, int depth)
 {
 	GWorldPtr gw;
 	CGrafPtr savePort;
 	GDHandle saveDev;
+	PixMapHandle srcPM = srcPort->portPixMap;
+	char state;
 	Rect dst;
 	int w = srcR->right - srcR->left, h = srcR->bottom - srcR->top;
 
@@ -564,7 +573,12 @@ static void captureScreenRect(const char *name, const BitMap *src, const Rect *s
 	SetGWorld(gw, NULL);
 	LockPixels(GetGWorldPixMap(gw));
 	EraseRect(&dst);
-	CopyBits(src, gwBits(gw), srcR, &dst, srcCopy, NULL);
+	state = HGetState((Handle)srcPM);
+	HLock((Handle)srcPM);
+	LockPixels(srcPM);
+	CopyBits((const BitMap *)*(Handle)srcPM, gwBits(gw), srcR, &dst, srcCopy, NULL);
+	UnlockPixels(srcPM);
+	HSetState((Handle)srcPM, state);
 	capture(name, gw, depth, screenDepth);
 	UnlockPixels(GetGWorldPixMap(gw));
 	SetGWorld(savePort, saveDev);
@@ -576,7 +590,6 @@ static void drawControlCases(int depth)
 	Rect wr, cr;
 	WindowPtr w;
 	CGrafPtr port;
-	const BitMap *bits;
 	static const struct {
 		const char *name;
 		short proc, value, min, max;
@@ -606,13 +619,12 @@ static void drawControlCases(int depth)
 	}
 	DrawControls(w);
 	GetPort((GrafPtr *)&port);
-	bits = (const BitMap *)*(Handle)port->portPixMap;
 	for (i = 0; i < (int)(sizeof ctls / sizeof ctls[0]); i++) {
 		short bottom = ctls[i].proc == scrollBarProc ? ctls[i].top + 16 : ctls[i].top + 18;
 		char name[32];
 		SetRect(&cr, 12, ctls[i].top, 12 + 150, bottom);
 		sprintf(name, "ctl_%s", ctls[i].name);
-		captureScreenRect(name, bits, &cr, depth);
+		captureScreenRect(name, port, &cr, depth);
 	}
 	DisposeWindow(w);
 }
@@ -642,7 +654,6 @@ static void drawWindowFrameCases(int depth)
 	for (i = 0; i < (int)(sizeof wins / sizeof wins[0]); i++) {
 		Rect wr;
 		WindowPtr w;
-		const BitMap *bits = (const BitMap *)*(Handle)wmgr->portPixMap;
 		Rect sr;
 		char name[32];
 
@@ -652,10 +663,10 @@ static void drawWindowFrameCases(int depth)
 			continue;
 		sr = (*((WindowPeek)w)->strucRgn)->rgnBBox;
 		sprintf(name, "win_%s_active", wins[i].name);
-		captureScreenRect(name, bits, &sr, depth);
+		captureScreenRect(name, wmgr, &sr, depth);
 		HiliteWindow(w, false);
 		sprintf(name, "win_%s_inactive", wins[i].name);
-		captureScreenRect(name, bits, &sr, depth);
+		captureScreenRect(name, wmgr, &sr, depth);
 		DisposeWindow(w);
 	}
 }
@@ -944,7 +955,11 @@ static void trapsBatch(void)
 	e = Gestalt('zzzz', &v); /* an undefined selector */
 	line("traps gestalt_undef err %d", e);
 
-	/* A missing resource leaves a known ResError. */
+	/* GetResource of a type with no resources: real System 7.1 leaves
+	 * ResError at noErr (0), not resNotFound (-192), which Inside Macintosh
+	 * documents but the Resource Manager does not set here; the MemRsrc
+	 * oracle records the same (GetResource(QQQQ,1) ResError=0).  Captured so
+	 * the real-hardware baselines confirm it across ROMs, not as a defect. */
 	(void)GetResource('ZZZZ', 12345);
 	line("traps missing_resource err %d", ResError());
 
