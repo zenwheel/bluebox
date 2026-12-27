@@ -69,6 +69,16 @@ bool notepad_read(const uint8_t *data, size_t dlen, const uint8_t *rsrc, size_t 
 bool notepad_write(const notepad_doc *d, uint8_t **data, size_t *dlen, uint8_t **rsrc, size_t *rlen);
 void notepad_set_page(notepad_doc *d, int page, const char *text, size_t len);
 const char *notepad_page(const notepad_doc *d, int page, size_t *len);
+/* New Note: a blank note put in after `after` (from 0), the one shown.
+ * False when the pad is full (NOTEPAD_MAX_PAGES notes). */
+bool notepad_new_note(notepad_doc *d, int after);
+/* Delete Note: the note at `page` taken out, the rest moved down, the one
+ * before it (or the first) shown.  False for a page out of range or the
+ * one note a pad always keeps. */
+bool notepad_delete_note(notepad_doc *d, int page);
+/* Go To Note: the note numbered `page1` (from 1) shown.  False when there
+ * is no such note. */
+bool notepad_goto(notepad_doc *d, int page1);
 
 /* ---- The Scrapbook's file (da_scrapbook.c) ----
  * "Scrapbook File" in the System Folder, a resource file: each item's

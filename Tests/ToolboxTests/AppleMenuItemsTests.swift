@@ -303,6 +303,117 @@ extension BlueBox {
             #expect(resources(notePadFile()?.rsrc ?? [])["TEXT 1"] == Array("!Hi there".utf8))
         }
 
+        /// New Note puts a blank note in after the one shown and shows it,
+        /// Go To Note renumbers the shown note, Delete Note takes it out (the
+        /// one before it shown) but never the one note a pad always keeps.
+        @Test func notePadAddsDeletesAndGoesToNotes() {
+            let d = UnsafeMutablePointer<notepad_doc>.allocate(capacity: 1)
+            defer { d.deallocate() }
+            notepad_blank(d)
+            d.pointee.pages = 3
+            for (i, t) in ["one", "two", "three"].enumerated() { notepad_set_page(d, Int32(i), t, t.utf8.count) }
+            d.pointee.current = 0
+            func page(_ i: Int32) -> String {
+                var n = 0
+                let p = notepad_page(d, i, &n)!
+                return String(decoding: UnsafeRawBufferPointer(start: p, count: n), as: UTF8.self)
+            }
+            // New Note after the shown one: a blank note at 1, now shown
+            #expect(notepad_new_note(d, 0))
+            #expect(d.pointee.pages == 4 && d.pointee.current == 1)
+            #expect(page(0) == "one" && page(1) == "" && page(2) == "two" && page(3) == "three")
+            // Go To Note (from 1), out of range refused
+            #expect(notepad_goto(d, 4) && d.pointee.current == 3)
+            #expect(!notepad_goto(d, 5) && !notepad_goto(d, 0))
+            // Delete the shown note (the fourth): the one before it shown
+            #expect(notepad_delete_note(d, 3))
+            #expect(d.pointee.pages == 3 && d.pointee.current == 2)
+            #expect(page(0) == "one" && page(1) == "" && page(2) == "two")
+            // down to the one note a pad always keeps
+            #expect(notepad_delete_note(d, 0) && d.pointee.pages == 2) // "one" out, "" and "two"
+            #expect(notepad_delete_note(d, 0) && d.pointee.pages == 1 && page(0) == "two")
+            #expect(!notepad_delete_note(d, 0)) // the last one stays
+            notepad_free(d)
+            // New Note refused when the pad is full
+            notepad_blank(d)
+            d.pointee.pages = Int32(NOTEPAD_MAX_PAGES)
+            #expect(!notepad_new_note(d, 0))
+            notepad_free(d)
+        }
+
+        /// Preferences keeps the note font and size for the whole pad in
+        /// 'pref' 128, as System 7.5's Note Pad does: they survive the file.
+        @Test func notePadPreferencesKeepTheFontAndSize() {
+            let d = UnsafeMutablePointer<notepad_doc>.allocate(capacity: 1)
+            defer { d.deallocate() }
+            notepad_blank(d)
+            notepad_set_page(d, 0, "note", 4)
+            d.pointee.font = 20 // Times
+            d.pointee.size = 18
+            var data: UnsafeMutablePointer<UInt8>?, rsrc: UnsafeMutablePointer<UInt8>?
+            var dlen = 0, rlen = 0
+            #expect(notepad_write(d, &data, &dlen, &rsrc, &rlen))
+            let rfork = Array(UnsafeBufferPointer(start: rsrc, count: rlen))
+            bb_free(data)
+            bb_free(rsrc)
+            notepad_free(d)
+            let pref = resources(rfork)["pref 128"] ?? []
+            #expect(pref.count == 146 && be16(pref, 2) == 20 && be16(pref, 6) == 18)
+            let e = UnsafeMutablePointer<notepad_doc>.allocate(capacity: 1)
+            defer { e.deallocate() }
+            #expect(notepad_read(nil, 0, rfork, rfork.count, e))
+            #expect(e.pointee.font == 20 && e.pointee.size == 18)
+            notepad_free(e)
+        }
+
+        /// The menu commands through the running desk accessory: New Note
+        /// (its ⌘N), Go To Note… and Delete Note (with its confirmation) over
+        /// the eight blank notes a fresh pad starts with, and that opening
+        /// Preferences and cancelling leaves the font and size as they were.
+        @Test func notePadMenuCommandsWork() {
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/Note Pad File")
+            try? FileManager.default.removeItem(atPath: testSystemFolder + "/._Note Pad File")
+            _ = boot()
+            func postKey(_ charCode: Int32, _ keyCode: UInt8) {
+                machine_post_key(charCode, Int32(keyCode), 0, 1, 0)
+                machine_post_key(charCode, Int32(keyCode), 0, 0, 0)
+            }
+            func menu(_ item: Int32) { tb_SystemMenu(Int32(-15804) << 16 | item) } // its Note menu
+            let (rn, w) = open("Note Pad")
+            #expect(rn < 0 && w != 0)
+            for c in "First" { key(c) }
+            // New Note (its ⌘N): a blank note, now shown
+            #expect(tb_MenuKey(Int16(UInt8(ascii: "n"))) == 0)
+            for c in "Second" { key(c) }
+            // Go To Note… 1: the number typed, Return views it
+            for b in "1".utf8 { postKey(Int32(b), 0) }
+            postKey(13, 0x24)
+            menu(3)
+            key("!") // at the start of the first note
+            // Preferences… cancelled (Escape): the font and size stay
+            postKey(27, 0x35)
+            menu(5)
+            tb_CloseDeskAcc(rn)
+            var res = resources(notePadFile()?.rsrc ?? [])
+            #expect(res["TEXT 1"] == Array("!First".utf8))
+            #expect(res["TEXT 2"] == Array("Second".utf8))
+            var pref = res["pref 128"] ?? []
+            #expect(pref.count == 146 && be16(pref, 8) == 9) // eight blanks and the new note
+            #expect(be16(pref, 2) == 3 && be16(pref, 6) == 12) // Geneva 12, unchanged
+            // reopen: Delete Note, cancelled first (Escape), then confirmed
+            let (rn2, _) = open("Note Pad")
+            postKey(27, 0x35)
+            menu(2)
+            postKey(13, 0x24)
+            menu(2)
+            tb_CloseDeskAcc(rn2)
+            res = resources(notePadFile()?.rsrc ?? [])
+            #expect(res["TEXT 1"] == Array("Second".utf8)) // "!First" taken out
+            #expect(res["TEXT 2"] == nil)
+            pref = res["pref 128"] ?? []
+            #expect(pref.count == 146 && be16(pref, 8) == 8)
+        }
+
         /// A Command key, as GetNextEvent gives SystemEvent the key event:
         /// whether a desk accessory took it.
         func command(_ c: Character) -> Bool {
@@ -329,7 +440,11 @@ extension BlueBox {
             let edit = tb_GetMenuHandle(-15790)
             #expect(edit != 0)
             #expect(items(edit) == ["Undo", "-", "Cut", "Copy", "Paste", "Clear", "Select All"])
-            #expect(menu_bar_count() == 3 && menu_bar_id(2) == -15790) // after File
+            // Apple, File, the added Edit menu after File, then the Note
+            // Pad's own Note menu (which has no Copy/Paste, so the Edit menu
+            // is still added)
+            #expect(menu_bar_count() == 4)
+            #expect(menu_bar_id(2) == -15790 && menu_bar_id(3) == -15804)
             for c in "Hello" { key(c) }
             #expect(command("a"))           // Select All
             _ = tb_ZeroScrap()

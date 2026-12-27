@@ -1611,7 +1611,10 @@ Every program's Apple menu also has Blue Box's own versions of System
 own window layer as desk accessories did: Alarm Clock, Calculator, the
 Chooser, Jigsaw Puzzle (the world map, or the picture on the Clipboard),
 Key Caps (the font and keyboard layout in use, with Option and the dead
-keys), Note Pad, Scrapbook, SimpleSound (the alert sound; Add… records
+keys), Note Pad (its Note menu has New Note, Command-N, for a blank note
+after the one shown; Delete Note, which asks first; Go To Note… to jump to
+a numbered note; and Preferences… for the font and size the notes are
+shown in), Scrapbook, SimpleSound (the alert sound; Add… records
 one when Blue Box has a microphone, and the recording goes into the
 System file, so every program's sound lists offer it) and Stickies (its close box asks
 whether to save a note's text as a file first; Option-click throws the
