@@ -91,6 +91,10 @@ final class HostLoopQueue: @unchecked Sendable {
             answer(.ok)
         case .hibernate:
             hibernate(answer: answer)
+        case .savepoint:
+            savePoint(Int32(MACHINE_SAVEPOINT_SAVE), answer: answer)
+        case .restore:
+            savePoint(Int32(MACHINE_SAVEPOINT_RESTORE), answer: answer)
         case .quit:
             resume()
             machine_request_quit()
@@ -106,6 +110,24 @@ final class HostLoopQueue: @unchecked Sendable {
             gtkhost_debugger_break()
             answer(.ok)
         }
+    }
+
+    // MARK: Save points
+
+    /// Make a save point, or go back to the latest, as Super-Alt-Ctrl-S and
+    /// -R do in the window (gtkhost.c's savepoint_key): the shell forwards
+    /// the keys for the program whose page is shown, since on macOS the run
+    /// owns them.  gtkhost_savepoint pauses, waits for a safe point and runs
+    /// HostGTK.swift's gtkSavePoint, which makes or restores the save point
+    /// and shows "Saved"/"Restored" (or why not) over the window, the
+    /// feedback as when the key is pressed there.  The answer only says the
+    /// request was taken; refused where it plainly cannot be.
+    private func savePoint(_ action: Int32, answer: @escaping @Sendable (RunControlAnswer) -> Void) {
+        if machine_halted() { return answer(.refused("it has quit")) }
+        if hibernateContext == nil { return answer(.refused("this run cannot make save points")) }
+        if suspended { return answer(.refused("resume it first")) }
+        gtkhost_savepoint(action)
+        answer(.ok)
     }
 
     // MARK: Suspending

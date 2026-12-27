@@ -301,6 +301,19 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
         ask(pid, .debugger, name: (path as NSString).lastPathComponent)
     }
 
+    /// Super-Alt-Ctrl-S (Make Save Point) and Super-Alt-Ctrl-R (Restore
+    /// Save Point) in the shell, as macOS's run owns them: for the program
+    /// whose page is shown, if it is running, forwarded to its run (which
+    /// makes or goes back to the save point and shows "Saved"/"Restored"
+    /// over its window).  Nothing shown to run: a word in the status bar.
+    func makeSavePoint(save: Bool) {
+        guard let app, let pid = states.pids[app.path], states.isRunning(app.path) else {
+            return say(save ? "Select a running program to make a save point for"
+                            : "Select a running program to go back to its save point")
+        }
+        ask(pid, save ? .savepoint : .restore, name: app.name)
+    }
+
     func bringToFront(pid: Int32) {
         ask(pid, .front(token: activationToken()), name: states.pids.first { $0.value == pid }.map { ($0.key as NSString).lastPathComponent } ?? "it")
     }
@@ -1243,6 +1256,8 @@ func later(_ ms: Int = 0, _ f: @escaping @MainActor () -> Void) { MainLoopQueue.
                 refreshInBackground()
                 readRegistry()
             case "launch": if let app { primaryAction(app.path) }
+            case "savepoint": makeSavePoint(save: true)
+            case "restore": makeSavePoint(save: false)
             case "quit": bbshell_quit()
             case "browser": openBrowser(revealing: nil)
             case "web": openWeb()
@@ -1363,6 +1378,10 @@ func shellCommand(_ args: [String]) -> Never {
 ///   choose ITEM NAME          an application's row's menu item (front, suspend,
 ///                             hibernate, debugger, open, fresh, reveal, delete ...),
 ///                             its menu shown first if it is not
+///   savepoint                 Make Save Point for the shown running program
+///                             (Super-Alt-Ctrl-S)
+///   restore                   Restore Save Point for it (Super-Alt-Ctrl-R)
+///   wait-savepoint NAME       until a save point of it has been written
 ///   confirm                   the question showing answered yes
 ///   drop PATH                 a file dropped on the window
 ///   fonts PATH                a disk image chosen for Import Fonts
@@ -1462,6 +1481,9 @@ func shellCommand(_ args: [String]) -> Never {
                     return failed(step, "its menu has no such item, or it is dimmed")
                 }
             }
+        case "savepoint": shell.makeSavePoint(save: true)
+        case "restore": shell.makeSavePoint(save: false)
+        case "wait-savepoint": return until(step, state(rest) { s, p in !(s.snapshots[p]?.isEmpty ?? true) })
         case "confirm":
             guard bbshell_test_confirm() else { return failed(step, "no question is showing") }
         case "drop": bbshell_test_drop(rest + "\n")

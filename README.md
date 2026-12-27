@@ -956,6 +956,13 @@ Hibernate over it; the keyboard is theirs (Tab between them, Return or
 Space presses the one chosen, Resume at first), Escape resumes, and the
 program sees none of those keys.
 
+The shell window keeps the save point keys too, for the running program
+whose page it shows: Super+Alt+Ctrl+S makes a save point of it and
+Super+Alt+Ctrl+R goes back to the latest, the same as pressing them in the
+program's own window ("Saved" or "Restored" shows over that window). This
+matches macOS, where the running program owns Make Save Point and Restore
+Save Point; select a running program first, or the status bar says so.
+
 The shell also puts Blue Box in the desktop's tray (a StatusNotifierItem):
 its menu is the macOS status item's, the running, suspended, hibernated and
 recent programs, Open Blue Box, Hibernated Snapshots…, Import… and Quit

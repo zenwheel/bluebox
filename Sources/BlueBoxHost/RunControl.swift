@@ -1,5 +1,6 @@
 // What the shell asks of a running program on Linux: suspend or resume it,
-// hibernate it, bring its windows to the front, open its debugger, quit
+// hibernate it, make a save point or go back to the latest, bring its
+// windows to the front, open its debugger, quit
 // it.  macOS's shell and runs tell each other with distributed
 // notifications (Suspension.swift, RunRequest.swift); Linux has none, so
 // each windowed run listens on a Unix socket of its own, named by its
@@ -13,7 +14,8 @@
 // token (xdg-activation's on Wayland, a startup ID on X11), so the run may
 // take the focus the shell hands it:
 //
-//   suspend | resume | hibernate | quit | debugger | front [TOKEN]
+//   suspend | resume | hibernate | savepoint | restore | quit | debugger
+//     | front [TOKEN]
 //
 // and the answer "ok" or "error WHY".
 
@@ -24,6 +26,7 @@ import Glibc
 
 public enum RunCommand: Equatable, Sendable {
     case suspend, resume, hibernate, quit, debugger
+    case savepoint, restore
     case front(token: String?)
 
     /// The request's line (without its line end).
@@ -32,6 +35,8 @@ public enum RunCommand: Equatable, Sendable {
         case .suspend: return "suspend"
         case .resume: return "resume"
         case .hibernate: return "hibernate"
+        case .savepoint: return "savepoint"
+        case .restore: return "restore"
         case .quit: return "quit"
         case .debugger: return "debugger"
         case .front(let token):
@@ -49,6 +54,8 @@ public enum RunCommand: Equatable, Sendable {
         case "suspend": self = .suspend
         case "resume": self = .resume
         case "hibernate": self = .hibernate
+        case "savepoint": self = .savepoint
+        case "restore": self = .restore
         case "quit": self = .quit
         case "debugger": self = .debugger
         case "front": self = .front(token: rest.isEmpty ? nil : rest)

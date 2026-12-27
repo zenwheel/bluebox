@@ -14,8 +14,9 @@
 #
 # The shell's steps (BLUEBOX_SHELL_DRIVE): PROGRAM launched; through its
 # row's menu suspended (the run greyed, its panel showing), resumed,
-# brought to the front, broken into MacsBug (the console, a command typed,
-# Go), then hibernated; its page with the snapshot; resumed from it and
+# brought to the front, a save point made and gone back to (Super-Alt-
+# Ctrl-S and -R, the shell's keys), broken into MacsBug (the console, a
+# command typed, Go), then hibernated; its page with the snapshot; resumed from it and
 # hibernated again; the Hibernated Snapshots page; the tray's menu read
 # over D-Bus (no tray host here) and one of its items chosen; Show in
 # Files (no file manager here: the fallback); fonts imported from IMAGE;
@@ -77,6 +78,14 @@ wait-resumed $name
 choose front $name
 wait 2
 xshot /scratch/shots/06-front.png
+select $name
+savepoint
+wait-savepoint $name
+wait 1
+xshot /scratch/shots/06b-savepoint.png
+restore
+wait 3
+xshot /scratch/shots/06c-restored.png
 choose debugger $name
 wait 3
 xshot /scratch/shots/07-macsbug.png
@@ -212,6 +221,8 @@ check "it was suspended and resumed" grep -q "step: wait-resumed $name" "$log"
 check "MacsBug stopped it" grep -q "07-macsbug.png: focus on MacsBug" "$scratch/focus.txt"
 check "Bring to Front gave it the focus" sh -c "grep '06-front.png' '$scratch/focus.txt' | grep -q '$name'"
 check "it hibernated, twice" sh -c "[ \$(grep -c 'is hibernated: opening it resumes it' '$log') -eq 2 ]"
+check "the shell made a save point" grep -q "^save point: " "$log"
+check "the shell went back to the save point" grep -q "^restored: " "$log"
 check "the tray's menu listed it" grep -q "label': <'$name'>" "$scratch/tray.txt"
 check "the tray's Open Blue Box was clicked" grep -q "Open Blue Box is item [0-9]" "$scratch/tray.txt"
 check "Show in Files fell back to the folder" grep -q "shell: no file manager showed the items; opening /scratch/home/.local/share/bluebox/library/$name ƒ" "$log"
@@ -219,7 +230,8 @@ check "fonts were imported" grep -q "shell: Fonts from $base" "$log"
 check "the screen saver ran" grep -q "step: xshot /scratch/shots/16-saver-full.png" "$log"
 check "it went to the Trash" sh -c "ls '$scratch/home/.local/share/Trash/files' | grep -q '$name'"
 check "the Trash can put it back" sh -c "grep -q '^Path=' '$scratch/home/.local/share/Trash/info/$name.trashinfo'"
-for f in 01-app 02-running 03-menu-running 04-suspended 05-app-suspended 06-front 07-macsbug 08-hibernated \
+for f in 01-app 02-running 03-menu-running 04-suspended 05-app-suspended 06-front 06b-savepoint 06c-restored \
+	07-macsbug 08-hibernated \
 	09-menu-hibernated 10-resumed 11-snapshots 13-fonts 14-screensaver 15-saver-window 16-saver-full \
 	17-delete-asked 18-deleted; do
 	check "screenshot $f" test -s "$scratch/shots/$f.png"

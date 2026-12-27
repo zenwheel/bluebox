@@ -9,9 +9,11 @@ import Testing
 
 @Suite struct RunControlLines {
     @Test func everyCommandReadsBackAsItself() {
-        let all: [RunCommand] = [.suspend, .resume, .hibernate, .quit, .debugger, .front(token: nil),
-                                 .front(token: "abc_123:wayland")]
+        let all: [RunCommand] = [.suspend, .resume, .hibernate, .savepoint, .restore, .quit, .debugger,
+                                 .front(token: nil), .front(token: "abc_123:wayland")]
         for c in all { #expect(RunCommand(line: c.line) == c) }
+        #expect(RunCommand(line: "savepoint") == .savepoint)
+        #expect(RunCommand(line: "restore") == .restore)
     }
 
     @Test func aTokenThatIsNotOneWordIsLeftOut() {

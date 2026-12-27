@@ -1010,6 +1010,36 @@ static void on_web_key_up(GtkEventControllerKey *c, guint keyval, guint keycode,
     bbweb_new_window_key(keyval, state, gtk_event_controller_get_current_event_time(GTK_EVENT_CONTROLLER(c)), false);
 }
 
+/* Make Save Point and Restore Save Point, Super-Alt-Ctrl-S and -R (as the
+ * windowed run keeps them, gtkhost.c's savepoint_key, and as macOS's run
+ * owns them): the shell's own, forwarded to the shown running program.  A
+ * held key must act once, not make save point after save point, so the
+ * press acts and the release clears it, the keyval tracked as gtkhost.c
+ * does with the ADB code. */
+static guint host_key_held;
+
+static gboolean on_host_key(GtkEventControllerKey *c, guint keyval, guint keycode, GdkModifierType state, gpointer data)
+{
+    GdkModifierType need = GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK;
+    if ((state & (need | GDK_SHIFT_MASK)) != need)
+        return false;
+    const char *action = keyval == GDK_KEY_s || keyval == GDK_KEY_S ? "savepoint"
+                       : keyval == GDK_KEY_r || keyval == GDK_KEY_R ? "restore" : NULL;
+    if (!action)
+        return false;
+    if (host_key_held != keyval) {
+        host_key_held = keyval;
+        emit(BBSHELL_ACTION, action, 0, NULL);
+    }
+    return true;
+}
+
+static void on_host_key_up(GtkEventControllerKey *c, guint keyval, guint keycode, GdkModifierType state, gpointer data)
+{
+    if (host_key_held && keyval == host_key_held)
+        host_key_held = 0;
+}
+
 static void menu_item(GMenu *menu, const char *label, const char *action, const char *accel)
 {
     GMenuItem *item = g_menu_item_new(label, action);
@@ -1083,6 +1113,14 @@ bool bbshell_open(const char *title, const char *app_id, bbshell_handler handler
     g_signal_connect(web_keys, "key-pressed", G_CALLBACK(on_web_key), NULL);
     g_signal_connect(web_keys, "key-released", G_CALLBACK(on_web_key_up), NULL);
     gtk_widget_add_controller(sh.win, web_keys);
+    /* Make and Restore Save Point: Super-Alt-Ctrl-S and -R, forwarded to
+     * the shown running program (the run makes or goes back to the save
+     * point), as macOS's run owns these keys. */
+    GtkEventController *host_keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(host_keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(host_keys, "key-pressed", G_CALLBACK(on_host_key), NULL);
+    g_signal_connect(host_keys, "key-released", G_CALLBACK(on_host_key_up), NULL);
+    gtk_widget_add_controller(sh.win, host_keys);
 
 
     GtkWidget *bar = gtk_header_bar_new();
