@@ -799,6 +799,35 @@ extension BlueBox {
             return out
         }
 
+        /// The module MIB a kernel-level T_MIB_REQ (OpenTransportKernel.h)
+        /// gets back in one T_MIB_ACK: its groups and tables, each with a
+        /// TOption header (length, level, name, status) and padded to a long,
+        /// concatenated.  Returned by level and name, as mib(_:) does.
+        func moduleMIB(_ s: UInt32) -> [UInt64: [UInt8]] {
+            send(s, long(81)) // T_MIB_REQ
+            guard waiting(s) > 0 else {
+                Issue.record("no T_MIB_ACK")
+                return [:]
+            }
+            let c = strbuf(room: 64), d = strbuf(room: 16384)
+            #expect(ot("OTStreamGetMessage", s, c, d, block(4)) == 0)
+            let ctl = bytes(of: c) ?? []
+            #expect(ctl.count == 12 && be(ctl, 0) == 82) // T_MIB_ACK
+            guard ctl.count == 12 else { return [:] }
+            let data = bytes(of: d) ?? []
+            #expect(data.count == Int(be(ctl, 4)) && be(ctl, 8) == (data.isEmpty ? 0 : 12)) // MIB_length, MIB_offset
+            var out: [UInt64: [UInt8]] = [:]
+            var at = 0
+            while at + 16 <= data.count {
+                let len = Int(be(data, at)), level = be(data, at + 4), name = be(data, at + 8)
+                at += 16
+                guard at + len <= data.count else { break }
+                out[UInt64(level) << 32 | UInt64(name), default: []] += Array(data[at..<at + len])
+                at += (len + 3) & ~3
+            }
+            return out
+        }
+
         func long(_ b: [UInt8]?, _ at: Int) -> UInt32 { b.map { be($0, at) } ?? 0 }
 
         /// IP's, ICMP's, TCP's and UDP's counters (ip with tcpm and udpm
@@ -877,6 +906,28 @@ extension BlueBox {
             #expect(long(after[tcp], 0x1C) == long(during[tcp], 0x1C) + 1) // tcpEstabResets
             #expect(long(after[tcp], 0x34) == long(during[tcp], 0x34) + 1) // tcpOutRsts
             ot("OTCloseProvider", ep)
+            ot("OTCloseProvider", s)
+        }
+
+        /// A kernel-level T_MIB_REQ on the same stream (ip with tcpm and udpm
+        /// pushed) brings back the module MIB in one T_MIB_ACK: the same
+        /// groups and tables as the T_OPTMGMT path, each with its option
+        /// header, concatenated.  Before, T_MIB_REQ got T_ERROR_ACK.
+        @Test func mibModuleRequestReturnsTheModuleMIB() {
+            setUp()
+            let s = open("ip")
+            #expect(ot("OTStreamIoctl", s, 0x4102, cstr("tcpm")) == 0)
+            #expect(ot("OTStreamIoctl", s, 0x4102, cstr("udpm")) == 0)
+            let m = moduleMIB(s)
+            let (ip, icmp, tcp, udp): (UInt64, UInt64, UInt64, UInt64) = (0x104 << 32, 0x105 << 32, 0x106 << 32, 0x107 << 32)
+            #expect(m[ip]?.count == 32 * 4 && m[icmp]?.count == 33 * 4)
+            #expect(m[tcp]?.count == 51 * 4 && m[udp]?.count == 4 * 4)
+            #expect(long(m[tcp], 0x30) == 56 && long(m[ip], 0) == 2) // the connection entry's size; not a router
+            // an interface address table (a loopback address at least), whole entries
+            #expect((m[ip | 20]?.count ?? 0) >= 96 && (m[ip | 20]!.count) % 96 == 0)
+            // the same TCP and UDP groups the T_OPTMGMT path returns (no traffic between)
+            let o = mib(s)
+            #expect(m[tcp] == o[tcp] && m[udp] == o[udp])
             ot("OTCloseProvider", s)
         }
 

@@ -69,6 +69,8 @@ enum {
 };
 enum { T_INFO_REQ = 107, T_ERROR_ACK = 127, T_INFO_ACK = 129, TNOTSUPPORT = 18, T_DATA_REQ = 104, T_EXDATA_REQ = 106 };
 enum { T_OPTMGMT_REQ = 108, T_OPTMGMT_ACK = 131, T_SUCCESS = 0x20, T_CURRENT = 0x80 };
+/* OpenTransportKernel.h's kernel-level TPI additions */
+enum { T_MIB_REQ = 81, T_MIB_ACK = 82 };
 enum { MAX_QUEUE = 128, MAX_MODS = 8, NAMESZ = 32 };
 
 typedef enum { D_ECHO, D_NULS, D_PIPE, D_TPI, D_SAD, D_OTHER, D_GUEST } drv_kind;
@@ -978,6 +980,70 @@ static bool mib_request(provider *p, const uint8_t *ctl, int32_t clen)
     return true;
 }
 
+/* OpenTransportKernel.h's T_MIB_REQ (81): the kernel asks a module for its
+ * MIB.  The module answers with a T_MIB_ACK (82) whose control is the
+ * T_MIB_ack { PRIM_type, MIB_length, MIB_offset } and whose MIB follows as
+ * M_DATA (MIB_offset past the 12-byte control).  The MIB is the same groups
+ * and tables the T_OPTMGMT path emits, each prefixed by its option header
+ * (the TOption form: length, level, name, status) and padded to a long, all
+ * concatenated into one block.  The kernel header fixes the T_MIB_ack
+ * envelope but not the body, so a module describes its MIB the one way it
+ * does for OTOptionManagement.  As with T_OPTMGMT, a stream on "ip" (with
+ * "tcpm" and "udpm" pushed) carries IP's, ICMP's, TCP's and UDP's; "tcp" and
+ * "udp" their own. */
+typedef struct {
+    uint8_t *buf;
+    uint32_t len, cap;
+} mib_mod_ctx;
+
+static void mib_mod_emit(void *ctx, uint32_t level, uint32_t name, const uint8_t *data, uint32_t len)
+{
+    mib_mod_ctx *c = ctx;
+    uint32_t padded = (len + 3) & ~3u; /* the next header on a long boundary */
+    uint32_t need = c->len + 16 + padded;
+    if (need > c->cap) {
+        uint32_t cap = c->cap ? c->cap : 1024;
+        while (cap < need)
+            cap *= 2;
+        uint8_t *nb = bb_host_realloc(c->buf, cap);
+        if (!nb)
+            return; /* out of memory: send what we have */
+        c->buf = nb;
+        c->cap = cap;
+    }
+    uint8_t *e = c->buf + c->len;
+    be32put(e, len); /* TOption: the data's length, level, name, status */
+    be32put(e + 4, level);
+    be32put(e + 8, name);
+    be32put(e + 12, 0);
+    if (data && len)
+        memcpy(e + 16, data, len);
+    if (padded > len)
+        memset(e + 16 + len, 0, padded - len);
+    c->len = need;
+}
+
+static bool mib_module_request(provider *p, int32_t clen)
+{
+    if (clen < 4)
+        return false;
+    struct ot_stream *s = p->st;
+    bool ip = !strcmp(s->driver, "ip");
+    bool tcp = !strcmp(s->driver, "tcp") || (ip && find_module(s, "tcpm") >= 0);
+    bool udp = !strcmp(s->driver, "udp") || (ip && find_module(s, "udpm") >= 0);
+    if (!ip && !tcp && !udp)
+        return false;
+    mib_mod_ctx ctx = { NULL, 0, 0 };
+    ot_mib_report(ip, tcp, udp, 0x7FFFFFFF, mib_mod_emit, &ctx); /* the module MIB: tables whole */
+    uint8_t ack[12];
+    be32put(ack, T_MIB_ACK);
+    be32put(ack + 4, ctx.len);                   /* MIB_length */
+    be32put(ack + 8, ctx.len ? sizeof ack : 0);  /* MIB_offset: the MIB follows the control */
+    up(p, ack, sizeof ack, ctx.buf, ctx.len ? (int32_t)ctx.len : -1, 0, false);
+    bb_host_free(ctx.buf);
+    return true;
+}
+
 /* A transport driver's answer to a TPI request. */
 static void tpi_request(provider *p, const uint8_t *ctl, int32_t clen)
 {
@@ -1009,6 +1075,8 @@ static void tpi_request(provider *p, const uint8_t *ctl, int32_t clen)
         return;
     }
     if (prim == T_OPTMGMT_REQ && mib_request(p, ctl, clen))
+        return;
+    if (prim == T_MIB_REQ && mib_module_request(p, clen))
         return;
     uint8_t err[16];
     be32put(err, T_ERROR_ACK);
