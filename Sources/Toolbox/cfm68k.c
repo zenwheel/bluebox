@@ -75,6 +75,14 @@ enum { kM68kISA = 0, kCFM68kRTA = 0x10 };
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 
+/* Floating-point values in guest memory (the 68k stack, a result's hidden
+ * pointer): a double is eight big-endian bytes, a float four. */
+static double bits_to_double(uint64_t b) { double d; memcpy(&d, &b, 8); return d; }
+static uint64_t double_to_bits(double d) { uint64_t b; memcpy(&b, &d, 8); return b; }
+static uint32_t float_to_bits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static double rd_double_g(gaddr p) { return bits_to_double((uint64_t)rd32(p) << 32 | rd32(p + 4)); }
+static float rd_float_g(gaddr p) { uint32_t u = rd32(p); float f; memcpy(&f, &u, 4); return f; }
+
 static void pname_to_c(const uint8_t *p, char *out, size_t outsize)
 {
     size_t n = p[0] < outsize - 1 ? p[0] : outsize - 1;
@@ -365,9 +373,172 @@ static const cfm68k_arg_count more_arg_counts[] = {
     { "p2cstr", 1 },
 };
 
+/* Imports whose PowerPC exports use the floating-point registers (MathLib
+ * above all).  A CFM-68K caller keeps floating-point arguments on the stack
+ * (a float four bytes, a double eight) and expects a double or extended
+ * result through a hidden pointer it pushes after the visible arguments,
+ * the address answered in D0 (Mac OS Runtime Architectures, "CFM-68K
+ * Runtime Conventions", the function-value-return and parameter sections);
+ * our PowerPC exports take the arguments in f1 on and answer in f1.  These
+ * signatures say which arguments and which result are floating point so the
+ * glue can move them between the stack and the registers.  Each letter of
+ * `args`: 'i' a long (an integer or a pointer, including a pointer to a
+ * float or double), 'f' a float (four stack bytes, a double in a register),
+ * 'd' a double (eight stack bytes, two register slots).  `ret`: 'v' none,
+ * 'i' a long in D0, 'f' a float's bits in D0, 'd' a double stored through
+ * the hidden pointer.  MathLib's long double is a double-double held in two
+ * FP registers, which a 68k extended (ten or twelve stack bytes) is not, so
+ * the long double routines are left out and still halt if a program imports
+ * them. */
+typedef struct {
+    const char *name;
+    const char *args;
+    char ret;
+} fp_sig;
+static const fp_sig fp_sigs[] = {
+    /* double f(double) */
+    { "acos", "d", 'd' }, { "acosh", "d", 'd' }, { "asin", "d", 'd' }, { "asinh", "d", 'd' },
+    { "atan", "d", 'd' }, { "atanh", "d", 'd' }, { "cbrt", "d", 'd' }, { "ceil", "d", 'd' },
+    { "cos", "d", 'd' }, { "cosh", "d", 'd' }, { "erf", "d", 'd' }, { "erfc", "d", 'd' },
+    { "exp", "d", 'd' }, { "exp2", "d", 'd' }, { "expm1", "d", 'd' }, { "fabs", "d", 'd' },
+    { "floor", "d", 'd' }, { "gamma", "d", 'd' }, { "lgamma", "d", 'd' }, { "log", "d", 'd' },
+    { "log10", "d", 'd' }, { "log1p", "d", 'd' }, { "log2", "d", 'd' }, { "logb", "d", 'd' },
+    { "nearbyint", "d", 'd' }, { "rint", "d", 'd' }, { "round", "d", 'd' }, { "sin", "d", 'd' },
+    { "sinh", "d", 'd' }, { "sqrt", "d", 'd' }, { "tan", "d", 'd' }, { "tanh", "d", 'd' },
+    { "trunc", "d", 'd' },
+    /* double f(double, double) */
+    { "annuity", "dd", 'd' }, { "atan2", "dd", 'd' }, { "compound", "dd", 'd' }, { "copysign", "dd", 'd' },
+    { "fdim", "dd", 'd' }, { "fmax", "dd", 'd' }, { "fmin", "dd", 'd' }, { "fmod", "dd", 'd' },
+    { "hypot", "dd", 'd' }, { "nextafterd", "dd", 'd' }, { "pow", "dd", 'd' }, { "remainder", "dd", 'd' },
+    /* double f(double, integer or pointer); remquo(double, double, int *) */
+    { "ldexp", "di", 'd' }, { "scalb", "di", 'd' }, { "frexp", "di", 'd' }, { "modf", "di", 'd' },
+    { "remquo", "ddi", 'd' },
+    /* a double result from a pointer or no argument */
+    { "__inf", "", 'd' }, { "randomx", "i", 'd' }, { "x80tod", "i", 'd' }, { "dec2num", "i", 'd' },
+    { "nan", "i", 'd' },
+    /* floats */
+    { "modff", "fi", 'f' }, { "nextafterf", "ff", 'f' }, { "nanf", "i", 'f' }, { "dec2f", "i", 'f' },
+    /* a long or relation from a double or float argument */
+    { "rinttol", "d", 'i' }, { "roundtol", "d", 'i' }, { "relation", "dd", 'i' },
+    { "__fpclassifyd", "d", 'i' }, { "__isfinited", "d", 'i' }, { "__isnan", "d", 'i' },
+    { "__isnand", "d", 'i' }, { "__isnormald", "d", 'i' }, { "__signbitd", "d", 'i' },
+    { "__isnanf", "f", 'i' }, { "__fpclassifyf", "f", 'i' }, { "__isfinitef", "f", 'i' },
+    { "__isnormalf", "f", 'i' }, { "__signbitf", "f", 'i' },
+    /* void f(..., double, ...), so the glue sets the register even though the
+     * result is nothing */
+    { "num2dec", "idi", 'v' },
+};
+
+static const fp_sig *fp_sig_find(const char *name)
+{
+    for (unsigned i = 0; i < sizeof fp_sigs / sizeof fp_sigs[0]; i++)
+        if (!strcmp(fp_sigs[i].name, name))
+            return &fp_sigs[i];
+    return NULL;
+}
+
+/* The longs such a routine's caller pushes: its arguments (a double two
+ * each, the rest one) and, for a double result, the hidden pointer. */
+static int fp_sig_longs(const fp_sig *s)
+{
+    int n = s->ret == 'd' ? 1 : 0;
+    for (const char *a = s->args; *a; a++)
+        n += *a == 'd' ? 2 : 1;
+    return n;
+}
+
+/* Whether the glue has to touch the FP registers at all. */
+static bool fp_sig_is_fp(const fp_sig *s)
+{
+    if (s->ret == 'f' || s->ret == 'd')
+        return true;
+    for (const char *a = s->args; *a; a++)
+        if (*a == 'f' || *a == 'd')
+            return true;
+    return false;
+}
+
+/* A floating-point import was called from CFM-68K code: marshal its stack
+ * arguments into the PowerPC registers its export reads (the floating-point
+ * ones into f1 on) and move its result back as CFM-68K wants it.  The
+ * caller's return address is at sp, its arguments above; ppc_tv is the
+ * export's transition vector. */
+static void fp_import(cpu68k *c, gaddr sp, gaddr ret, gaddr ppc_tv, const fp_sig *s, const char *name)
+{
+    int longs = fp_sig_longs(s);
+    /* A double result's hidden pointer is pushed after the visible
+     * arguments, so it is the first word; the arguments follow it. */
+    gaddr hidden = s->ret == 'd' ? rd32(sp + 4) : 0;
+    gaddr base = sp + 4 + (s->ret == 'd' ? 4u : 0u);
+    ppc_cpu regs;
+    memset(&regs, 0, sizeof regs);
+    for (int i = 0; i < 8; i++)
+        regs.gpr[3 + i] = rd32(base + 4u * (uint32_t)i);
+    regs.gpr[1] = base - 24; /* the rest read at 24(r1) on */
+    regs.lr = ret;
+    int w = 0, fi = 0;
+    for (const char *a = s->args; *a; a++) {
+        if (*a == 'f')
+            ppc_set_fpr(&regs, 1 + fi++, (double)rd_float_g(base + 4u * (uint32_t)w));
+        else if (*a == 'd')
+            ppc_set_fpr(&regs, 1 + fi++, rd_double_g(base + 4u * (uint32_t)w));
+        w += *a == 'd' ? 2 : 1;
+    }
+    bool ppc_was_halted = g_ppc.halted;
+    /* The registers a CFM-68K caller keeps (D3-D7, A2-A6), as the integer
+     * glue does. */
+    uint32_t kept[10];
+    memcpy(kept, &c->d[3], 5 * sizeof kept[0]);
+    memcpy(kept + 5, &c->a[2], 5 * sizeof kept[0]);
+    cfm_call_native(&regs, ppc_tv);
+    memcpy(&c->d[3], kept, 5 * sizeof kept[0]);
+    memcpy(&c->a[2], kept + 5, 5 * sizeof kept[0]);
+    if (!ppc_was_halted && g_ppc.halted && !regs.halted) {
+        regs.halted = true;
+        snprintf(regs.halt_reason, sizeof regs.halt_reason, "%s", g_ppc.halt_reason);
+        g_ppc.halted = false;
+    }
+    if (regs.halted) {
+        if (!c->halted)
+            cpu_halt(c, "%s", regs.halt_reason);
+        return;
+    }
+    if (c->halted)
+        return;
+    if (regs.stop) {
+        /* A drain abandoned the call: made again when the machine goes on
+         * (A0 still has the record, the stack untouched). */
+        c->pc = c->op_pc;
+        c->stopped = true;
+        return;
+    }
+    if (regs.pc != ret) {
+        cpu_halt(c, "%s went to %08X, not back to its CFM-68K caller", name, regs.pc);
+        return;
+    }
+    if (s->ret == 'd') {
+        uint64_t b = double_to_bits(ppc_fpr(&regs, 1));
+        if (hidden) {
+            wr32(hidden, (uint32_t)(b >> 32));
+            wr32(hidden + 4, (uint32_t)b);
+        }
+        c->d[0] = c->a[0] = hidden;
+    } else if (s->ret == 'f') {
+        c->d[0] = float_to_bits((float)ppc_fpr(&regs, 1));
+    } else {
+        c->d[0] = c->a[0] = regs.gpr[3];
+    }
+    LOGF(LOG_TRAPS, "  CFM-68K %s -> (floating point)\n", name);
+    c->a[7] = sp + 4 + 4u * (uint32_t)longs;
+    c->pc = ret;
+}
+
 /* The longs of arguments a routine of ours takes, -1 if not known. */
 static int arg_longs(const char *name)
 {
+    const fp_sig *fs = fp_sig_find(name);
+    if (fs)
+        return fp_sig_longs(fs);
     for (unsigned i = 0; i < sizeof more_arg_counts / sizeof more_arg_counts[0]; i++)
         if (!strcmp(more_arg_counts[i].name, name))
             return more_arg_counts[i].longs;
@@ -505,6 +676,24 @@ static void import_native(cpu68k *c, uint16_t tw)
     }
     LOGF(LOG_TRAPS, "%08X CFM-68K %s (%08X %08X %08X %08X)\n", ret, name, rd32(sp + 4), rd32(sp + 8), rd32(sp + 12),
          rd32(sp + 16));
+    /* A floating-point import (MathLib): its arguments and result move
+     * between the stack and the FP registers (fp_import).  The record's
+     * name is "symbol from library"; take the symbol. */
+    char bare[64];
+    size_t bl = 0;
+    while (bl + 1 < sizeof bare && name[bl] && name[bl] != ' ')
+        bare[bl] = name[bl], bl++;
+    bare[bl] = 0;
+    const fp_sig *fs = fp_sig_find(bare);
+    if (fs && fp_sig_is_fp(fs)) {
+        gaddr tv = rd32(rec + R_PPC_TV);
+        if (!tv) {
+            cpu_halt(c, "unimplemented: %s (CFM-68K import)", name);
+            return;
+        }
+        fp_import(c, sp, ret, tv, fs, name);
+        return;
+    }
     bool done = false;
     if (flags & RF_OWN) {
         gaddr pc = c->pc;

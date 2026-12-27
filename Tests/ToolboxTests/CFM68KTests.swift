@@ -376,4 +376,78 @@ extension BlueBox.CFM68K {
         tb_DisposePtr(p)
         tb_DisposeHandle(h)
     }
+
+    /// MathLib's floating-point calls across the CFM-68K boundary: a
+    /// fragment importing sqrt and rinttol, whose exported routines pass a
+    /// double on the stack and take a double result back through the hidden
+    /// pointer (sqrt) or a long in D0 (rinttol), and a routine returning a
+    /// small record in D0.
+    @Test func floatingPointAndStructResults() {
+        setUp()
+        // sqrtOf(double x) -> double: calls MathLib's sqrt, pointing its
+        // hidden result pointer at sqrtOf's own, so the double is stored
+        // straight into the caller's storage.
+        let sqrtOf = words([0x2A51,                                   // MOVEA.L (A1),A5
+                            0x2F2F, 0x000C,                           // MOVE.L 12(A7),-(A7)  x low
+                            0x2F2F, 0x000C,                           // MOVE.L 12(A7),-(A7)  x high
+                            0x2F2F, 0x000C,                           // MOVE.L 12(A7),-(A7)  result pointer
+                            0x226D, 0xFFF8,                           // MOVEA.L -8(A5),A1    sqrt's import
+                            0x2059,                                   // MOVEA.L (A1)+,A0
+                            0x4E90,                                   // JSR (A0)
+                            0x4E74, 0x000C])                          // RTD #12
+        // roundOf(double x) -> long: rinttol(x).
+        let roundOf = words([0x2A51,                                  // MOVEA.L (A1),A5
+                             0x2F2F, 0x0008,                          // MOVE.L 8(A7),-(A7)  x low
+                             0x2F2F, 0x0008,                          // MOVE.L 8(A7),-(A7)  x high
+                             0x226D, 0xFFFC,                          // MOVEA.L -4(A5),A1   rinttol's import
+                             0x2059,                                  // MOVEA.L (A1)+,A0
+                             0x4E90,                                  // JSR (A0)
+                             0x4E74, 0x0008])                         // RTD #8
+        // makePoint(short v, short h) -> Point (a 4-byte record in D0).
+        let makePoint = words([0x2A51,                                // MOVEA.L (A1),A5
+                               0x302F, 0x0006,                        // MOVE.W 6(A7),D0   v
+                               0x4840,                                // SWAP D0
+                               0x302F, 0x000A,                        // MOVE.W 10(A7),D0  h
+                               0x4E74, 0x0008])                       // RTD #8
+        var code = sqrtOf + [UInt8](repeating: 0x4E, count: 0x40 - sqrtOf.count) + roundOf
+        code += [UInt8](repeating: 0x4E, count: 0x80 - code.count) + makePoint
+        var data = [UInt8](repeating: 0, count: 0x40)
+        func put(_ off: Int, _ v: UInt32) { data.replaceSubrange(off..<off + 4, with: be32(v)) }
+        put(0x00, 0x00); put(0x04, 0x20)                              // sqrtOf's vector (code, A5)
+        put(0x08, 0x40); put(0x0C, 0x20)                              // roundOf's
+        put(0x10, 0x80); put(0x14, 0x20)                              // makePoint's
+        let pef = pef68(code: code, data: data,
+                        imports: [("MathLib", [("sqrt", 2), ("rinttol", 2)])],
+                        relocs: [0x4602,                              // RelocTVector8 x3
+                                 0x6000, 0x6001],                     // RelocSmByImport 0, 1
+                        exports: [("sqrtOf", 2, 0x00), ("roundOf", 2, 0x08), ("makePoint", 2, 0x10)],
+                        main: nil, initRoutine: nil)
+        let conn = load(pef, "Math68").conn
+        guard let (sqrtTV, _) = findSymbol(conn, "sqrtOf"),
+              let (roundTV, _) = findSymbol(conn, "roundOf"),
+              let (pointTV, _) = findSymbol(conn, "makePoint") else {
+            Issue.record("exports missing")
+            return
+        }
+        let procInfo: UInt32 = 0x00F1                                 // a long (here the pointer) in D0
+        // sqrt(16) = 4, returned as a double through the hidden pointer.
+        let rp = tb_NewPtr(8, false, true)
+        let xbits = (16.0).bitPattern
+        var args = [rp, UInt32(xbits >> 32), UInt32(xbits & 0xFFFF_FFFF)]
+        let got = args.withUnsafeMutableBufferPointer { cfm68k_call(sqrtTV, procInfo, $0.baseAddress, 3) }
+        #expect(!g_cpu!.pointee.halted)
+        #expect(got == rp)
+        #expect(Double(bitPattern: UInt64(rd32(rp)) << 32 | UInt64(rd32(rp + 4))) == 4.0)
+        // rinttol(2.7) = 3: a double argument, a long result in D0.
+        let ybits = (2.7).bitPattern
+        var yargs = [UInt32(ybits >> 32), UInt32(ybits & 0xFFFF_FFFF)]
+        let r = yargs.withUnsafeMutableBufferPointer { cfm68k_call(roundTV, procInfo, $0.baseAddress, 2) }
+        #expect(!g_cpu!.pointee.halted)
+        #expect(Int32(bitPattern: r) == 3)
+        // makePoint(5, 9): the record packed into D0 (first field high).
+        var pargs: [UInt32] = [5, 9]
+        let pt = pargs.withUnsafeMutableBufferPointer { cfm68k_call(pointTV, procInfo, $0.baseAddress, 2) }
+        #expect(!g_cpu!.pointee.halted)
+        #expect(pt == (5 << 16) | 9)
+    }
 }
