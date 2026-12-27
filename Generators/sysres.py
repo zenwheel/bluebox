@@ -221,9 +221,9 @@ DIALOGS = {
         (BUTTON, (135, 252, 155, 332), "Open"),
         (BUTTON, (104, 252, 124, 332), "Cancel"),
         help_item(-6042),                               # balloon help
-        (USER | DISABLED, (29, 248, 49, 344), ""),      # volume
-        (BUTTON, (56, 252, 76, 332), "Eject"),
-        (BUTTON, (79, 252, 99, 332), "Desktop"),
+        (USER | DISABLED, (8, 235, 24, 337), ""),       # volume
+        (BUTTON, (32, 252, 52, 332), "Eject"),
+        (BUTTON, (60, 252, 80, 332), "Desktop"),
         (USER, (29, 12, 159, 230), ""),                 # file list
         (USER | DISABLED, (6, 12, 25, 230), ""),        # folder pop-up
         (USER | DISABLED, (91, 251, 92, 333), ""),      # divider

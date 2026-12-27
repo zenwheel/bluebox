@@ -402,6 +402,27 @@ extension BlueBox {
             #expect(rd16(p + off + 14) == 1 && rd16(p + off + 16) == UInt16(bitPattern: -6042))
         }
 
+        /// The volume name, Eject and Desktop sit where System 7's own
+        /// StandardFile.r put them: the volume at the top right (item 4),
+        /// Eject below it (item 5) and Desktop under that (item 6), the same
+        /// in the Get and the Put dialog (checked against the real DITLs).
+        @Test func volumeEjectDesktopFollowSystem7Layout() {
+            _ = setUp()
+            let t = tb_NewPtr(2, false, true), h = tb_NewPtr(4, false, true), r = tb_NewPtr(8, false, true)
+            func rect(_ d: UInt32, _ item: Int16) -> [Int] {
+                tb_GetDialogItem(d, item, t, h, r)
+                return (0..<4).map { Int(rd16(r + UInt32($0 * 2))) }
+            }
+            for id: Int16 in [-6042, -6043] {
+                let d = tb_GetNewDialog(id, 0, 0xFFFF_FFFF)
+                #expect(d != 0)
+                #expect(rect(d, 4) == [8, 235, 24, 337])   // volume, top right
+                #expect(rect(d, 5) == [32, 252, 52, 332])  // Eject
+                #expect(rect(d, 6) == [60, 252, 80, 332])  // Desktop
+                tb_DisposeDialog(d)
+            }
+        }
+
         /// Eject is dimmed in the startup disk and enabled in a mounted
         /// disk; Command-E puts the disk away as the Finder's Eject does,
         /// and the dialog is back in the startup disk with Eject dimmed.
