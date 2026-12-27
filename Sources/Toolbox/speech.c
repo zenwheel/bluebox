@@ -1600,6 +1600,33 @@ int speech_channel_voice(gaddr chan)
     return c ? c->voice : -1;
 }
 
+/* The host's Suspend holds a windowed run's machine still; its speaking
+ * channels are paused too, so speech-dispatcher's voice stops with the
+ * clock and Resume goes on where each was, as macOS's
+ * ClassicSpeech.setSuspended does (RunControlGTK.swift asks here).  A
+ * channel the program itself paused (PauseSpeechAt) is left paused; only
+ * those this paused are continued.  The pause is the host's, not the
+ * program's: the channel's own paused state (soStatus) is untouched.  Host
+ * state, not the snapshot's: a fresh resumed process is not suspended. */
+BB_HOST static bool suspend_paused[MAX_CHANNELS];
+
+void machine_speech_set_suspended(bool on)
+{
+    for (int i = 0; i < MAX_CHANNELS; i++) {
+        channel *c = &channels[i];
+        if (on) {
+            if (c->chan && c->busy && !c->paused && !suspend_paused[i]) {
+                suspend_paused[i] = true;
+                host_request(c, MACHINE_SPEECH_PAUSE, NULL);
+            }
+        } else if (suspend_paused[i]) {
+            suspend_paused[i] = false;
+            if (c->chan && c->busy)
+                host_request(c, MACHINE_SPEECH_CONTINUE, NULL);
+        }
+    }
+}
+
 /* Resumed: an utterance being spoken is over, as if its voice had said the
  * rest, and the program hears so at the next safe point (TextDone, then
  * SpeechDone), or when it continues one it had paused.  Its words not yet

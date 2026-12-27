@@ -1042,6 +1042,12 @@ void machine_set_speech_voices(const char *map);
 /* The clock (seconds) the made-up phonemes are timed by; NULL: the host's.
  * For tests. */
 void machine_set_speech_clock(double (*fn)(void));
+/* Suspend: the host's Suspend holds the machine still, so every speaking
+ * channel is paused too (its voice stops with the clock) and Resume goes
+ * on where each was, as macOS's ClassicSpeech.setSuspended does it and
+ * RunControlGTK.swift asks here.  A channel the program itself paused
+ * (PauseSpeechAt) is left paused; only those this paused are continued. */
+void machine_speech_set_suspended(bool on);
 
 /* ---- Native controls (the native appearance) ---- */
 

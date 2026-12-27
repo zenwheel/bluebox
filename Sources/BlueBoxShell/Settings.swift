@@ -66,6 +66,7 @@ struct AppSettings: Codable {
     var folders: [String]? /* host folders granted to it, each a volume of its own on the classic desktop; unset: none */
     var placedWindows: String? /* Linux, rootless on Wayland: screen (its windows that belong together on the whole screen from the start) or rootless (never); unset: the whole screen once two such windows are shown, or screen for a known program */
     var stdFile: String? /* Standard File's dialogs: classic (drawn in the machine, as System 7 had them), native (the host's panels) or auto; unset: auto (classic for a program that reaches into the dialog), or what a known program wants */
+    var speechVoices: String? /* classic voices mapped to the speech-dispatcher backend's (machine_set_speech_voices, as "Victoria=female2;Fred=English (America)+klatt"); unset: the profile table. BLUEBOX_SPEECH_VOICES overrides it */
     var isEmpty: Bool {
         depth == nil && cpu == nil && powerpc == nil && fpu == nil && addressing == nil && timing == nil && scale == nil && appearance == nil && highlight == nil && appletalk == nil
             && appletalkZone == nil && modemPort == nil && printerPort == nil && printFolder == nil && printer == nil && printDriver == nil
@@ -76,7 +77,7 @@ struct AppSettings: Codable {
             && keepSnapshots == nil && keepSavePoints == nil && raveEngine == nil
             && system == nil && carbonLib == nil && graceArea == nil && quickTime == nil && camera == nil
             && extensions == nil && sharedHeap == nil && translateDocuments == nil && powerMac == nil
-            && nativeDialogs == nil && folders == nil && placedWindows == nil && stdFile == nil
+            && nativeDialogs == nil && folders == nil && placedWindows == nil && stdFile == nil && speechVoices == nil
     }
     /// What `bluebox set` says of them: each setting, this system's (on
     /// Linux macOS's own are left out, or said to be unused when a macOS
@@ -128,6 +129,7 @@ struct AppSettings: Codable {
             + "power-mac \(powerMac.map { $0 ? "on" : "off" } ?? "default (on: a Power Mac, unless a 68k processor or Mac is chosen)"), "
             + "native-dialogs \(nativeDialogs.map { $0 ? "on" : "off" } ?? "default (on)"), "
             + "stdfile \(stdFile ?? "default (auto: classic for a program that reaches into the dialog, else the host's)"), "
+            + "speech-voices \(speechVoices.map { "\"\($0)\"" } ?? "default (the profile table)"), "
             + "folders \(folders.map { $0.map { "\"\($0)\"" }.joined(separator: ",") } ?? "default (none)")"
             + (internet.map { $0.isEmpty ? "" : ", " + $0.summary } ?? "")
     }
@@ -157,7 +159,7 @@ struct AppSettings: Codable {
                            translateDocuments: translateDocuments ?? f.translateDocuments,
                            powerMac: powerMac ?? f.powerMac, nativeDialogs: nativeDialogs ?? f.nativeDialogs,
                            folders: folders ?? f.folders, placedWindows: placedWindows ?? f.placedWindows,
-                           stdFile: stdFile ?? f.stdFile)
+                           stdFile: stdFile ?? f.stdFile, speechVoices: speechVoices ?? f.speechVoices)
     }
 }
 
@@ -429,6 +431,7 @@ func settings(for app: String) -> AppSettings? {
 ///     [jit on|off|default] [keep-snapshots N|default] [keep-save-points N|default] [rave-engine ati|standard|default]
 ///     [grace-area N|default] [camera on|off|default] [translate-documents on|off|default] [power-mac on|off|default]
 ///     [native-dialogs on|off|default] [placed-windows screen|rootless|default] [stdfile classic|native|auto|default]
+///     [speech-voices <map>|default]
 ///     [real-name|email|organization|mail-account|smtp-host|news-host|home-page|search-page <text>|default]
 ///     [http-proxy|ftp-proxy|gopher-proxy|socks <host:port>|none|default] [no-proxy <domains>|default]
 ///     [passive-ftp on|off|default]
@@ -482,7 +485,7 @@ func settingListText(linux: Bool = linuxBuild) -> String {
         let named = spec.values.filter { $0 != "default" }
         if named.isEmpty || ["system", "carbonlib", "quicktime", "keep-snapshots", "keep-save-points", "grace-area",
                              "appearance", "highlight", "screen", "extensions", "print-folder", "appletalk-zone",
-                             "modem-port", "printer-port", "appleshare", "user-name"].contains(spec.name) {
+                             "modem-port", "printer-port", "appleshare", "user-name", "speech-voices"].contains(spec.name) {
             values.insert("VALUE", at: values.firstIndex(of: "default") ?? values.endIndex)
         }
         return spec.name + " " + values.joined(separator: "|")
@@ -527,7 +530,7 @@ let settingNames: [String] = [
     "appletalk-zone", "modem-port", "printer-port", "print-folder", "printer", "print-driver", "user-name", "appleshare", "display",
     "screen", "jit", "debugger", "keep-snapshots", "keep-save-points", "rave-engine", "system", "carbonlib",
     "quicktime", "camera", "shared-heap", "extensions", "grace-area", "translate-documents", "power-mac",
-    "native-dialogs", "folders", "placed-windows", "stdfile",
+    "native-dialogs", "folders", "placed-windows", "stdfile", "speech-voices",
 ] + InternetSettings.fields.map(\.name) + ["passive-ftp"]
 
 func applySetting(_ name: String, _ value: String, to s: inout AppSettings, linux: Bool = linuxBuild,
@@ -756,6 +759,11 @@ func applySetting(_ name: String, _ value: String, to s: inout AppSettings, linu
             throw SettingError("stdfile expects classic, native, auto or default")
         }
         s.stdFile = value == "default" ? nil : value
+    case "speech-voices", "speechvoices":
+        // Classic voices mapped to the speech-dispatcher backend's, as
+        // "Victoria=female2;Fred=English (America)+klatt".
+        let v = value.trimmingCharacters(in: .whitespaces)
+        s.speechVoices = value == "default" || v.isEmpty ? nil : v
     case "passive-ftp":
         guard ["on", "off", "default"].contains(value) else { throw SettingError("passive-ftp expects on, off or default") }
         var i = s.internet ?? InternetSettings()

@@ -2033,6 +2033,13 @@ func runCommand(_ args: [String], resume: String? = nil) {
     }
     // The translators' lists, kept between runs (BLUEBOX_TRANSLATOR_CACHE=0: not).
     machine_set_translator_cache(defaultTranslatorCache())
+    // The classic voices' mapping to the speech-dispatcher backend's voices
+    // (the speech-voices setting), set before the backend is installed so a
+    // speaking channel takes it; BLUEBOX_SPEECH_VOICES overrides it (the
+    // backend reads it at install, and leaves the map alone once it is set).
+    if ProcessInfo.processInfo.environment["BLUEBOX_SPEECH_VOICES"] == nil, let v = saved.speechVoices, !v.isEmpty {
+        machine_set_speech_voices(v)
+    }
     #if canImport(AppKit)
     // The host's double-click and key-repeat times, in ticks (headless runs
     // keep the defaults, so they repeat exactly).

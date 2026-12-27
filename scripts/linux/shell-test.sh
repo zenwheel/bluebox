@@ -54,6 +54,7 @@ snap /scratch/shots/03-app.png
 set depth 8
 toggle timing on
 text userName Shell Test
+text speechVoices Victoria=female2
 snap /scratch/shots/04-app-edited.png
 click launch
 wait-running $name
@@ -140,6 +141,7 @@ check "it saw the library change" grep -q "step: select $name Copy" "$scratch/sh
 check "Settings.json: depth 8" grep -q '"depth" : 8' "$settings"
 check "Settings.json: accurate timing" grep -q '"timing" : "accurate"' "$settings"
 check "Settings.json: user name" grep -q '"userName" : "Shell Test"' "$settings"
+check "Settings.json: speech voices" grep -q '"speechVoices" : "Victoria=female2"' "$settings"
 check "Settings.json: the defaults' scale" grep -q '"scale" : 2' "$settings"
 for f in 01-defaults 02-system-folder 03-app 04-app-edited 05-running 05-display-running 06-imported \
 	07-defaults-edited 08-library-changed 10-system-folder-after-run 09-display-search-typed; do

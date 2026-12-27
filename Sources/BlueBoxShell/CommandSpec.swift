@@ -200,6 +200,7 @@ func settingSpecs(linux: Bool = linuxBuild) -> [(name: String, values: [String])
         ("print-driver", ["own", "blue-box", "default"]), ("user-name", ["default"]), ("appleshare", ["none", "default"]),
         ("display", ["rootless", "whole", "screen", "default"]), ("screen", ["display", "default"]), ("jit", onOff),
         ("debugger", ["menu", "stop", "off", "default"]),
+        ("speech-voices", ["default"]),
     ]
     if !linux {
         s += [("camera", onOff)]

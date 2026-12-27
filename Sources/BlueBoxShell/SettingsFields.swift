@@ -115,6 +115,7 @@ struct SettingsFormModel {
                         fields: files(settings)),
          SettingSection(title: "Network and ports", fields: network(settings)),
          SettingSection(title: "Printing", fields: printing(settings)),
+         SettingSection(title: "Speech", fields: speech(settings)),
          SettingSection(title: "Internet", footer: "Internet Config's preferences: programs that use Internet Config "
                             + "(Internet Explorer, Netscape 4, Fetch, mail and news readers) read them instead of asking. "
                             + "Programs that keep their own settings still use those.",
@@ -384,6 +385,26 @@ struct SettingsFormModel {
                                     s.appleShare = v.isEmpty ? nil : v
                                 }))
         return out
+    }
+
+    // MARK: Speech
+
+    /// The classic voices mapped to the speech-dispatcher backend's (Linux's
+    /// host speech, speech_speechd.c): a free line kept as typed.  macOS's
+    /// own voices are chosen by name instead, so the mapping is the
+    /// speech-dispatcher backend's; BLUEBOX_SPEECH_VOICES overrides it.
+    private func speech(_ settings: AppSettings) -> [SettingField] {
+        [SettingField(id: "speechVoices", label: "Speech voices",
+                      help: "How the classic voices (Fred, Victoria, Whisper…) map to the voices speech-dispatcher has, "
+                          + "for programs that speak: pairs separated by semicolons, each a classic voice, \"=\", and a "
+                          + "speech-dispatcher voice type (male1…child_female), \"+\" and a synthesizer variant, or a voice "
+                          + "by name, e.g. \"Victoria=female2;Fred=English (America)+klatt\". Left empty, a built-in profile "
+                          + "table chooses. The BLUEBOX_SPEECH_VOICES environment variable overrides this.",
+                      control: .text(prompt: fallback.speechVoices.map { "\(inherit): \($0)" } ?? "the profile table"),
+                      get: { $0.speechVoices ?? "" }, set: { s, v in
+                          let v = (v ?? "").trimmingCharacters(in: .whitespaces)
+                          s.speechVoices = v.isEmpty ? nil : v
+                      })]
     }
 
     // MARK: Folders and extensions

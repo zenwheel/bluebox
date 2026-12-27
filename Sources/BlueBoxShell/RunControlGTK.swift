@@ -156,14 +156,15 @@ final class HostLoopQueue: @unchecked Sendable {
         }
     }
 
-    /// The machine held still (its clock, sound and music too) and the
-    /// windows greyed; the registry says so, which the shell watches.
+    /// The machine held still (its clock, sound, music and speech too) and
+    /// the windows greyed; the registry says so, which the shell watches.
     func suspend() {
         guard !suspended, !machine_halted() else { return }
         machine_pause()
         suspended = true
         ClassicAudio.shared.setSuspended(true)
         ClassicMusic.shared.setSuspended(true)
+        machine_speech_set_suspended(true)
         showSuspended()
         Registration.current?.setState(.suspended)
         watchForPark()
@@ -173,6 +174,7 @@ final class HostLoopQueue: @unchecked Sendable {
         guard suspended, !hibernating else { return }
         suspended = false
         showSuspended()
+        machine_speech_set_suspended(false)
         ClassicMusic.shared.setSuspended(false)
         ClassicAudio.shared.setSuspended(false)
         machine_unpause()

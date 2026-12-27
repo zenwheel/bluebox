@@ -1096,6 +1096,7 @@ forgets it.
 | `extensions`, `shared-heap` | [Programs side by side](#apples-finder-and-programs-side-by-side) |
 | `grace-area` | [Finding what damages a heap](#finding-what-damages-a-heap) |
 | `rave-engine`, `camera` | [3D and games](#3d-and-games), [video capture](#quicktime) |
+| `speech-voices` | [Sound, speech and MIDI](#sound-speech-and-midi) |
 | `appletalk`, `appletalk-zone`, `appleshare`, `modem-port`, `printer-port` | [Networks](#networks-appletalk-file-servers-serial-ports-and-the-internet) |
 | `printer`, `print-driver`, `print-folder`, `user-name` | [Printing](#printing) and the Chooser |
 | `real-name`, `email`, `organization`, `mail-account`, `smtp-host`, `news-host`, `home-page`, `search-page`, `http-proxy`, `ftp-proxy`, `gopher-proxy`, `socks`, `no-proxy`, `passive-ftp` | [Internet Config](#internet-config-name-servers-and-proxies) |
@@ -2692,10 +2693,12 @@ whatever synthesizer it has (eSpeak NG, Piper, RHVoice ...): the classic
 voices become its voice types by gender and age (Junior a boy's, Ralph an
 older man's, Victoria a woman's), Whisper and a few others the
 synthesizer's own voices where it has them (eSpeak NG's whisper, croak and
-Robosoft), and `BLUEBOX_SPEECH_VOICES` changes the choice, e.g.
-`BLUEBOX_SPEECH_VOICES="Victoria=female2;Fred=English (America)+klatt"`
+Robosoft), and the `speech-voices` setting changes the choice, e.g.
+`bluebox set "Some Program" speech-voices "Victoria=female2;Fred=English (America)+klatt"`
 (a voice type, `+` and one of the synthesizer's variants, or one of its
-voices by the name `spd-say -L` gives). MIDI Manager programs play through the Mac's
+voices by the name `spd-say -L` gives; the same pairs appear as the
+settings page's Speech field). The `BLUEBOX_SPEECH_VOICES` environment
+variable overrides the setting. MIDI Manager programs play through the Mac's
 General MIDI synthesizer, or to and from CoreMIDI devices when there are
 any. On Linux, QuickTime's music (music tracks, the Note Allocator, the
 tune player, MIDI files) and the MIDI Manager's notes play on FluidSynth

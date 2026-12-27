@@ -121,6 +121,55 @@ extension BlueBox {
             #expect(Self.asked.map(\.1) == [1, 2, 1] && Self.asked.map(\.2) == [8, 35, 50])
         }
 
+        nonisolated(unsafe) static var ops: [(Int32, Int32)] = []
+
+        /// The host's Suspend (RunControlGTK.swift asks machine_speech_set_suspended)
+        /// pauses every speaking channel so the voice stops with the clock,
+        /// and Resume continues them; a channel the program itself paused is
+        /// left paused.  The handler stands in for the host (it reports no
+        /// end, so the channels stay speaking).
+        @Test func suspendPausesSpeakingChannels() {
+            launchTestApp()
+            _ = initToolbox()
+            g_cpu!.pointee.a.7 = tb_NewPtr(65536, false, true) + 65536 - 16
+            machine_set_speech_handler({ rq, _ in
+                guard let rq = rq?.pointee else { return }
+                Speechd.ops.append((rq.channel, rq.op))
+            }, nil)
+            defer { machine_set_speech_handler(nil, nil) }
+            let spec = tb_NewPtr(8, false, true)
+            let chp = tb_NewPtr(4, false, true)
+            let text = tb_NewPtr(8, false, true)
+            for (i, b) in "Hi".utf8.enumerated() { wr8(text + UInt32(i), b) }
+            #expect(tb_MakeVoiceSpec(Int32(bitPattern: 0x6761_6C61), 20, spec) == 0)
+            #expect(tb_NewSpeechChannel(spec, chp) == 0)
+            let a = rd32(chp)
+            #expect(tb_NewSpeechChannel(spec, chp) == 0)
+            let b = rd32(chp)
+            Self.ops = []
+            #expect(tb_SpeakText(a, text, 2) == 0)
+            #expect(tb_SpeakText(b, text, 2) == 0)
+            // The channel ids the handler was told (its own 0-based, not the
+            // gaddr), read from the two SpeakText requests.
+            let speaks = Self.ops.filter { $0.1 == Int32(MACHINE_SPEECH_SPEAK) }
+            #expect(speaks.count == 2)
+            let idA = speaks[0].0
+            #expect(tb_PauseSpeechAt(b, 0) == 0) // the program paused b
+            Self.ops = []
+            machine_speech_set_suspended(true)
+            // Only a is paused: b was already paused by the program.
+            #expect(Self.ops.map { [$0.0, $0.1] } == [[idA, Int32(MACHINE_SPEECH_PAUSE)]], "\(Self.ops)")
+            // Suspending again pauses nothing more.
+            Self.ops = []
+            machine_speech_set_suspended(true)
+            #expect(Self.ops.isEmpty)
+            machine_speech_set_suspended(false)
+            // Only a is continued: b stays as the program left it.
+            #expect(Self.ops.map { [$0.0, $0.1] } == [[idA, Int32(MACHINE_SPEECH_CONTINUE)]], "\(Self.ops)")
+            #expect(tb_DisposeSpeechChannel(a) == 0)
+            #expect(tb_DisposeSpeechChannel(b) == 0)
+        }
+
         nonisolated(unsafe) static var words: [(UInt32, UInt16)] = []
         nonisolated(unsafe) static var syncs: [UInt32] = []
         nonisolated(unsafe) static var done = 0

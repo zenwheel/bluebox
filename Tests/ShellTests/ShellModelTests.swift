@@ -106,8 +106,8 @@ import Testing
 
     @Test func theSectionsAreMacOSs() {
         #expect(form().sections(AppSettings()).map(\.title)
-            == ["Display", "Machine", "Folders and extensions", "Network and ports", "Printing", "Internet", "Proxies"])
-        #expect(form().sections(AppSettings())[5].footer?.hasPrefix("Internet Config's preferences") == true)
+            == ["Display", "Machine", "Folders and extensions", "Network and ports", "Printing", "Speech", "Internet", "Proxies"])
+        #expect(form().sections(AppSettings())[6].footer?.hasPrefix("Internet Config's preferences") == true)
     }
 
     @Test func theFirstChoiceInheritsAndSaysWhat() {
@@ -162,9 +162,15 @@ import Testing
         try #require(field("timing", f)).set(&s, "on")
         try #require(field("userName", f)).set(&s, String(repeating: "x", count: 40))
         try #require(field("internet.Email address", f)).set(&s, "  pat@example.com ")
+        try #require(field("speechVoices", f)).set(&s, " Victoria=female2;Fred=English (America)+klatt ")
         #expect(s.depth == 8 && s.scale == 1.5 && s.jit == false && s.timing == "accurate")
         #expect(s.userName?.count == 31)
         #expect(s.internet?.email == "pat@example.com")
+        #expect(s.speechVoices == "Victoria=female2;Fred=English (America)+klatt")
+        #expect(field("speechVoices", f, s)?.get(s) == "Victoria=female2;Fred=English (America)+klatt")
+        // Empty again: unset, inherited.
+        try #require(field("speechVoices", f)).set(&s, "")
+        #expect(s.speechVoices == nil)
         // Off again, as it inherits: unset.
         try #require(field("timing", f)).set(&s, nil)
         #expect(s.timing == nil)
@@ -228,12 +234,19 @@ import Testing
         var all: [String: AppSettings] = [:]
         var s = AppSettings()
         s.depth = 8
+        // A speech-voices mapping, set as the command does, round-trips too.
+        try applySetting("speech-voices", "Victoria=female2;Fred=English (America)+klatt", to: &s)
+        #expect(s.speechVoices == "Victoria=female2;Fred=English (America)+klatt")
         storeSettings(s, key: "SimpleText", in: &all, library: library)
         storeSettings(AppSettings(), key: defaultSettingsKey, in: &all, library: library)
         #expect(loadSettings(library)["SimpleText"]?.depth == 8)
+        #expect(loadSettings(library)["SimpleText"]?.speechVoices == "Victoria=female2;Fred=English (America)+klatt")
         #expect(loadSettings(library)[defaultSettingsKey] == nil)
         let text = try String(contentsOfFile: settingsPath(library), encoding: .utf8)
         #expect(text.contains("\"depth\" : 8"))
+        #expect(s.summary.contains("speech-voices \"Victoria=female2;Fred=English (America)+klatt\""))
+        try applySetting("speech-voices", "default", to: &s)
+        #expect(s.speechVoices == nil)
         storeSettings(AppSettings(), key: "SimpleText", in: &all, library: library)
         #expect(loadSettings(library).isEmpty)
     }
