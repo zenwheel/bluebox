@@ -17,9 +17,11 @@
 # MIME types it names that freedesktop.org.xml lacks (mime/packages/
 # bluebox.xml); the icon (icons/hicolor/scalable/apps/bluebox.svg); the
 # xscreensaver hack (libexec/xscreensaver/bluebox-afterdark and
-# xscreensaver/config/bluebox-afterdark.xml); the README; and the licences of Blue Box and of what is built into it (the
+# xscreensaver/config/bluebox-afterdark.xml); the section-1 man page
+# (share/man/man1/bluebox.1, which each package system compresses itself);
+# the README; and the licences of Blue Box and of what is built into it (the
 # LGPL MACE and FFmpeg decoders, SGI's tessellator, the bitmap fonts'
-# faces, the word lists).  There is no man page yet.
+# faces, the word lists).
 #
 # Files another branch adds (a GUI helper, data the program reads at run
 # time) go here, so both packages get them.
@@ -37,7 +39,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 here=$root/packaging/linux
 
 install -d "$dest/usr/bin" "$dest/usr/share/applications" "$dest/usr/share/mime/packages" \
-	"$dest/usr/share/icons/hicolor/scalable/apps" "$dest/usr/share/doc/bluebox" "$dest/$licences/Fonts"
+	"$dest/usr/share/icons/hicolor/scalable/apps" "$dest/usr/share/man/man1" \
+	"$dest/usr/share/doc/bluebox" "$dest/$licences/Fonts"
 install -m 755 "$bin" "$dest/usr/bin/bluebox"
 # Debugging information out, the symbol table kept: hibernation reads the
 # binary's own .symtab (each file's statics, branch linuxhib), so neither
@@ -53,6 +56,9 @@ install -m 644 "$here/bluebox.desktop" "$dest/usr/share/applications/bluebox.des
 install -m 644 "$here/local.bluebox.Shell.desktop" "$dest/usr/share/applications/local.bluebox.Shell.desktop"
 install -m 644 "$here/bluebox.xml" "$dest/usr/share/mime/packages/bluebox.xml"
 install -m 644 "$here/bluebox.svg" "$dest/usr/share/icons/hicolor/scalable/apps/bluebox.svg"
+# The man page (man bluebox); each package system compresses it: makepkg's
+# zipman gzips it, Debian's dh_compress does for anything under share/man.
+install -m 644 "$here/bluebox.1" "$dest/usr/share/man/man1/bluebox.1"
 install -m 644 "$root/README.md" "$dest/usr/share/doc/bluebox/README.md"
 # The screen saver as an xscreensaver hack: bluebox-afterdark (a link to
 # bluebox, which takes the name as `screensaver --xscreensaver`) and its

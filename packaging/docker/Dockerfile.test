@@ -28,12 +28,21 @@ RUN set -e; \
 		fi; \
 		printf '%s\n' "Types: deb" "URIs: file:$repo" "Suites: $SUITE" "Components: main" "$signed" \
 			>/etc/apt/sources.list.d/bluebox.sources; \
+		: "The Debian/Ubuntu base images drop man pages on install (dpkg"; \
+		: "path-exclude, to save space); a real system keeps them, so"; \
+		: "re-include them (a later-sorting config file wins) before the"; \
+		: "install, to test the man page as a user gets it."; \
+		printf 'path-include=/usr/share/man/*\n' >/etc/dpkg/dpkg.cfg.d/zzz-bluebox-man; \
 		apt-get update; \
 		log=/var/log/bluebox-install.log; \
 		DEBIAN_FRONTEND=noninteractive apt-get install -y bluebox >$log 2>&1 || { cat $log; exit 1; }; \
 		cat $log; \
 		DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-			desktop-file-utils xvfb xauth x11-apps x11-utils libgdk-pixbuf2.0-bin bash-completion zsh; \
+			desktop-file-utils xvfb xauth x11-apps x11-utils libgdk-pixbuf2.0-bin bash-completion zsh man-db groff-base; \
+		: "Ubuntu's minimized base images divert the real man to a stub that"; \
+		: "prints an unminimize notice; restore it so man bluebox works (a"; \
+		: "no-op on images that did not divert it, e.g. Debian)."; \
+		if [ -e /usr/bin/man.REAL ]; then rm -f /usr/bin/man; dpkg-divert --quiet --remove --rename /usr/bin/man; fi; \
 		rm -rf /var/lib/apt/lists/*; \
 	else \
 		sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf; \
@@ -49,6 +58,6 @@ RUN set -e; \
 		log=/var/log/bluebox-install.log; \
 		pacman -U --noconfirm /srv/bluebox-out/arch/$ARCH/bluebox-[0-9]*.pkg.tar.zst >$log 2>&1 || { cat $log; exit 1; }; \
 		cat $log; \
-		pacman -S --noconfirm --needed desktop-file-utils xorg-server-xvfb xorg-xauth xorg-xwd xorg-xwininfo xorg-xprop bash-completion zsh; \
+		pacman -S --noconfirm --needed desktop-file-utils xorg-server-xvfb xorg-xauth xorg-xwd xorg-xwininfo xorg-xprop bash-completion zsh man-db; \
 		pacman -Scc --noconfirm; \
 	fi

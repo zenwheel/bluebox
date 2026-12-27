@@ -1,0 +1,676 @@
+.TH BLUEBOX 1 2026-12-26 "Blue Box" "Blue Box Manual"
+.SH NAME
+bluebox \- run classic Mac OS applications on Linux
+.SH SYNOPSIS
+.B bluebox
+.I command
+.RI [ options ]
+.RI [ arguments ]
+.br
+.B bluebox run
+.I app\-or\-archive
+.RI [ document ...]
+.RI [ options ]
+.br
+.B bluebox shell
+.br
+.B bluebox browser
+.RI [ folder ]
+.br
+.B bluebox import
+.I file
+.RI ...
+.br
+.B bluebox install
+.I app\-or\-archive
+.RI [ options ]
+.br
+.B bluebox set
+.IR app | \-\-default
+.RI [ setting
+.IR value ]
+.RI ...
+.SH DESCRIPTION
+.B bluebox
+runs classic Mac applications \(em 68k and PowerPC, for System 6 through
+Mac OS 9.2 \(em as Linux applications, interpreting or translating their
+code and reimplementing the Toolbox on the host.
+A program may be given as an unpacked application (an AppleDouble data file
+with its
+.RI ._ *
+sidecar) or inside an archive or disk image
+.RI ( .bin ", " .sit ", " .sea ", " .cpt ", " .hqx ", " .zip ", " .img ,
+.IR .dsk ", " .dc42 ", " .iso ", " .toast ", " .hfs ", " .cdr ", " .dmg ,
+.IR .smi ", " .dart ),
+which is first added to the library.
+.PP
+Programs, their settings and the classic Mac's files live under Blue Box's
+data folder (see
+.BR FILES ).
+With no command,
+.B bluebox
+prints its usage.
+Each system's build has only the commands and options its own platform
+supports; this page describes the Linux build.
+.SH COMMANDS
+.TP
+.B run \fIapp\-or\-archive\fR [\fIdocument\fR ...] [options]
+Run a classic application, optionally opening the documents named.
+.B \-\-app
+picks one when an archive holds several; an encrypted archive or image
+takes
+.B \-\-password
+(and
+.BR \-\-brute\-force ).
+See
+.B RUN OPTIONS
+for the many options a run takes.
+.TP
+.B pretranslate \fIapp\-or\-archive\fR [run options]
+Translate the program's code into the JIT cache ahead of its first run,
+with the same run options a run would take.
+.TP
+.B resume \fIsnapshot\fR [run options]
+Resume a hibernated program from a snapshot
+.RI ( .bbhib ),
+booted as the run that saved it.
+.TP
+.B screensaver \fR[\fImodule\fR] [options]
+Run an After Dark module as a screen saver, or the desktop's screen saver
+daemon.
+Options include
+.BR \-\-window ", " \-\-fullscreen ", " \-\-headless ", " \-\-random ,
+.BR \-\-seconds ", " \-\-every ", " \-\-sound ,
+and, for the desktop saver,
+.BR \-\-daemon ", " \-\-install\-autostart ", " \-\-remove\-autostart ,
+.BR \-\-stop\-daemon ", " \-\-status ", " \-\-xscreensaver ", " \-\-root .
+.TP
+.B snapshots \fR[list]
+.PD 0
+.TP
+.B snapshots delete \fIsnapshot\fR|\fIprogram\fR... [\-\-permanently]
+.TP
+.B snapshots thumbnail \fIsnapshot\fR \fIfile.png\fR
+.PD
+List the hibernated snapshots kept, delete some (to the Trash, or at once
+with
+.BR \-\-permanently ),
+or write a snapshot's screen to a PNG.
+.TP
+.B hibernate\-diff \fIsnapshot\fR \fIsnapshot\fR \fR[\fIN\fR]
+Show where two snapshots differ (up to
+.I N
+places).
+.TP
+.B fingerprint \fR[\-\-manifest | \-\-baseline | \-\-check \fIfile\fR | \fIsnapshot\fR...]
+Print this build's state fingerprint, the list of what it covers, what
+would stop a baseline's snapshots resuming here, or whether each snapshot
+resumes.
+.TP
+.B chooser \fR[run options]
+Open the Chooser on its own: AppleShare servers, LaserWriters and host
+printers, Save as PDF, the user name and AppleTalk, kept as default
+settings.
+.TP
+.B ppd \fR[\fIfile\fR...]
+Print what PostScript Printer Description files say, or the generic one
+Blue Box uses for a printer that has none.
+.TP
+.B appletalk \fR[\-\-appletalk \fIA\fR] [info] [zones] [lookup \fIobject\fR:\fItype\fR] [register \fIobject\fR:\fItype\fR] [\-\-for \fIseconds\fR]
+AppleTalk on its own with no program running: this node's network and
+node, the router and zone
+.RB ( info ),
+the router's zones
+.RB ( zones ),
+who answers an NBP lookup, and a name of this node's for others to look up.
+.TP
+.B send \fR[\-\-to \fIpid\fR|\fIsignature\fR] [\-\-no\-wait] odoc|pdoc \fIfile\fR... | oapp | quit | dosc \fItext\fR | \fIclassid\fR [\fItext\fR]
+Send an Apple Event to a running classic application: open or print
+documents, open, quit, Do Script, or any class and ID.
+.TP
+.B quit\-all
+Ask every running classic program (with this home folder) to quit, as
+Shut Down did.
+.TP
+.B import \fIfile\fR... [\-\-library \fIdir\fR] [\-\-force] [\-\-password \fIP\fR] [\-\-brute\-force]
+Add MacBinary, StuffIt, Compact Pro, BinHex, .zip or disk image files to
+the library as AppleDouble.
+Archives need
+.B unar
+(The Unarchiver); a disk image's files are copied out of it.
+.B \-\-password
+gives the password for an encrypted archive or ShrinkWrap image;
+.B \-\-brute\-force
+searches a forgotten password for the weak formats only, bounded by
+.BR \-\-brute\-force\-tries .
+.TP
+.B install \fIapp\-or\-archive\fR [\-\-app \fIname\fR] [\-\-to \fIfolder\fR] [\-\-name \fIN\fR] [\-\-force]
+.PD 0
+.TP
+.B install \-\-remove \fIapp\-or\-name\fR [\-\-to \fIfolder\fR]
+.TP
+.B install \-\-shell \fR[\-\-remove] [\-\-to \fIfolder\fR] [\-\-force]
+.PD
+Make a desktop launcher for a classic application in the XDG data folder:
+a
+.I .desktop
+entry running
+.BR "bluebox run" ,
+the program's Finder icon as PNGs, and its document types as MIME types.
+.B \-\-name
+names it,
+.B \-\-app
+picks one from an archive,
+.B \-\-force
+replaces an earlier one, and
+.B \-\-remove
+takes it away.
+.B \-\-shell
+installs the shell's own launcher (as the packages do).
+.TP
+.B set \fIapp\fR|\-\-default \fR[\fIsetting value\fR]...
+Remember settings for an application by file name, used by every run, or
+for every application without its own
+.RB ( \-\-default ).
+With no setting given, show them.
+See
+.B SETTINGS
+below.
+.TP
+.B set \-\-list
+Print this system's settings, one a line, with the values each takes.
+.TP
+.B compat\-matrix \fR[\-\-markdown] [\fIapp\fR]
+Print the compatibility matrix: the programs Blue Box knows need another
+value of an option, by creator and version, with the value and why.
+.TP
+.B report \fIapp\fR [\fIoption value\fR] [\-\-why \fItext\fR] [\-\-what \fItext\fR] [\-\-submit]
+Print a compatibility report on a program as JSON.
+.B \-\-submit
+opens a prefilled new issue on GitHub in your browser; nothing is sent by
+Blue Box.
+.TP
+.B apps \fR[\-\-library \fIdir\fR]
+List the applications in the library and on the classic Mac's disk.
+.TP
+.B themes \fR[\-\-library \fIdir\fR]
+.PD 0
+.TP
+.B themes \-\-dump \fItheme\fR [\-\-coords] | \-\-render \fItheme\fR \fIout.png\fR [\fIlayo w h\fR]
+.PD
+List the themes (Kaleidoscope schemes, Mac OS 8.5 theme files), or show
+or render a theme file's parts.
+.TP
+.B rsrc \fIfile\fR
+List the resources in a file (AppleDouble or MacBinary).
+.TP
+.B movie\-speed \fImovie\fR...
+Decode a QuickTime movie with Blue Box's own decoders and say how many
+times faster than real time that is.
+.TP
+.B exports \fIlibrary\fR... [\-\-missing]
+Read a PowerPC library's exports and say which Blue Box provides;
+.B \-\-missing
+lists every one it lacks.
+.TP
+.B inspect \fIfile\fR [\-\-export \fIdir\fR] [\-\-type \fIT\fR] [\-\-id \fIN\fR]
+List a file's resources with what they hold;
+.B \-\-export
+writes them to
+.I dir
+as host files (PICT and icons as PNG, snd as WAV, text as UTF\-8).
+.TP
+.B fonts \fR[import \fIdisk image\fR...]
+List the fonts in Blue Box's Fonts folder, or copy a System disk image's
+or font file's fonts there so the real classic fonts are used.
+.TP
+.B extensions \fR[check \fIname\fR|\fIfile\fR...]
+List the System Folder's extensions and what each is;
+.B check
+runs one's startup code before a program that only quits and says what it
+patched.
+.TP
+.B startup \fR[run|on|off]
+List the System Folder's Startup Items; turn on or off the shell's opening
+them at start, or
+.B run
+them now.
+.TP
+.B locations \fR[library|disk \fIfolder\fR [\-\-force]]
+Say where the library and the classic Mac's disk are kept, or move one
+into a folder.
+.TP
+.B completions bash|zsh|fish
+Print tab completion for the shell.
+.TP
+.B shell
+Open the Blue Box shell (GTK 4): the library's and Macintosh HD's
+applications to launch, with their settings; drop archives or disk images
+on it to import them.
+.TP
+.B browser \fR[\fIfolder\fR]
+Open the Blue Box Browser (GTK 4) on a folder (the library by default),
+keeping classic files' resource forks and Finder information as it copies,
+moves, renames, aliases and trashes them.
+.TP
+.B web \fR[\fIaddress\fR]
+Open Get Software (WebKitGTK): a web browser window on the address or a
+start page of classic software sites; an archive or image downloaded there
+is imported into the library.
+.TP
+.B airprint \fR[info \fIname\fR | print \fIname\fR \fIfile.pdf\fR]
+List the AirPrint printers found on the local network by Bonjour, ask one
+what it can do, or send it a PDF over IPP.
+.SH RUN OPTIONS
+These options apply to
+.BR run ,
+.BR pretranslate ,
+.B resume
+and
+.BR chooser .
+.TP
+.B \-\-headless
+Run without a window (the default where there is no display).
+.TP
+.B \-\-walk\-menus
+A headless run chooses every menu item it can, dismissing the dialogs they
+open, and reports each step.
+.TP
+.B \-\-walk\-avoid \fIS\fR
+A step the walk of a program with no menu bar is not to take
+.RI ( x , y
+a click, \fBkey\fR \fIname\fR a key).
+.TP
+.B \-\-realtime
+A headless run's clock follows real time, not the instructions run.
+.TP
+.B \-\-resume \fR[\fIfile.bbhib\fR]
+A headless run of a hibernated program resumes its newest snapshot, or the
+one named.
+.TP
+.B \-\-screen\-window
+Show the whole classic screen in one window instead of rootless windows.
+.TP
+.B \-\-rootless
+Rootless windows (each of the program's windows a window of its own, the
+default).
+.TP
+.B \-\-census
+Keep going past unimplemented traps and report every trap used.
+.TP
+.B \-\-max \fIN\fR
+Stop after
+.I N
+instructions (default 50000000).
+.TP
+.B \-\-log \fIlist\fR
+Comma list of what to log:
+.BR traps ", " unimpl ", " seg ", " rsrc ", " mem ", " cpu ", " speech ,
+.BR idle ", " keys .
+.TP
+.B \-\-debugger \fID\fR
+What Debugger, DebugStr and SysBreak do:
+.B log
+(the default),
+.B halt
+or
+.BR quiet .
+.TP
+.B \-\-gdb \fIport\fR
+A gdb\-remote stub on 127.0.0.1:\fIport\fR the headless run waits for lldb
+to attach to.
+.TP
+.B \-\-debugger\-script \fIfile\fR
+Run MacsBug commands from
+.IR file ;
+.B \-\-debug
+.I cmds
+gives them on the line.
+.TP
+.B \-\-gestalt \fIsel\fR=\fIvalue\fR
+Override a Gestalt selector, e.g.\&
+.BR sysv=0x0755 .
+.TP
+.B \-\-lowmem \fIN\fR=\fIV\fR
+Set a low\-memory global, e.g.\&
+.BR DoubleTime=20 .
+.TP
+.B \-\-fonts \fIfile\fR
+Also open resource file
+.I file
+(AppleDouble) for fonts; repeatable.
+.TP
+.B \-\-screen \fIWxH\fR
+Screen size (default 1024x768, or the program's screen setting).
+.TP
+.B \-\-ppc
+Run a fat application's PowerPC code (the default).
+.TP
+.B \-\-68k
+Run a fat application's 68k code.
+.TP
+.BR \-\-power\-mac ", " \-\-no\-power\-mac
+Run a 68k program on a Power Mac (the default) or a 68k Mac.
+.TP
+.BR \-\-jit ", " \-\-no\-jit
+Translate 68k and PowerPC code to host code (the default on arm64), or
+interpret it.
+.TP
+.B \-\-jit\-cache \fIdir\fR
+Keep translations in
+.IR dir ;
+.B \-\-no\-jit\-cache
+does not keep them.
+.TP
+.B \-\-depth \fIN\fR
+Screen depth: 1, 2, 4, 8, 16 or 32 bits (default 32, or the app's setting).
+.TP
+.B \-\-machine \fIM\fR
+Present a classic Mac:
+.BR plus ", " se ", " classic ", " macii " or " quadra
+(the default).
+.TP
+.B \-\-cpu \fIM\fR
+Processor: 68000, 68020, 68030 or 68040 (the default).
+.TP
+.B \-\-powerpc \fIP\fR
+PowerPC processor:
+.B g4
+(the default) or
+.BR g3 .
+.TP
+.B \-\-fpu \fIF\fR
+Floating point:
+.BR none ", " 68881 ", " 68882 " or " 68040 .
+.TP
+.B \-\-addressing \fIB\fR
+24 or 32 bit addressing.
+.TP
+.B \-\-timing \fIT\fR
+.B fast
+(the default) or
+.B accurate
+(a compact Mac's speed), for games that time themselves by it.
+.TP
+.B \-\-floppy \fIfile\fR
+A raw floppy disk image as the disk in the Sony driver's drive 1 (a key
+disk).
+.TP
+.B \-\-init \fIfile\fR
+Run an INIT or extension's startup code before the program starts;
+repeatable.
+.TP
+.B \-\-screensaver \fImodule\fR
+Blank the screen with an After Dark module after
+.B \-\-idle
+minutes without input.
+.TP
+.B \-\-shared\-heap
+Share the system heap with other runs that share theirs.
+.TP
+.B \-\-grace\-area \fIN\fR
+Bytes hidden after every heap block's data (0 to 128; default 16).
+.TP
+.B \-\-rave\-engine \fIE\fR
+QuickDraw 3D's RAVE engine:
+.B standard
+(the default) or
+.BR ati .
+.TP
+.B \-\-appletalk \fIA\fR
+AppleTalk on LocalTalk over UDP:
+.BR local " (the default), " lan ", " lan: \fIif\fR,
+.BI router: host [: port ]
+or
+.BR off .
+.TP
+.B \-\-appletalk\-zone \fIZ\fR
+The zone to be in on EtherTalk when the router has several.
+.TP
+.B \-\-ltoudp \fIG\fR:\fIP\fR
+LToUDP's multicast group and port (default 239.192.76.84:1954).
+.TP
+.BR \-\-modem\-port " " \fIS\fR ", " \-\-printer\-port " " \fIS\fR
+What a serial port connects to (a modem, a TCP endpoint, a device, a
+printer, or
+.BR none ).
+.TP
+.B \-\-scale \fIS\fR
+Host pixels per Mac pixel: 1, 2 or 3 (default 1).
+.TP
+.B \-\-appearance \fIA\fR
+.BR native ", " bw ", " platinum ,
+or the name of an imported theme.
+.TP
+.B \-\-screenshot \fIfile\fR
+Write the screen to a PNG file when the run ends.
+.TP
+.B \-\-redraw\-check \fIfile\fR
+Repaint everything at the end of the run and write the differences to a
+PNG file.
+.TP
+.B \-\-print\-to \fIfile\fR
+Print to a PDF file instead of the print panel (headless runs).
+.TP
+.B \-\-speech \fIS\fR
+Speech through
+.B system
+(speech\-dispatcher, the default) or
+.BI record: file \fR.
+.TP
+.B \-\-sound \fIS\fR
+.BI record: file ,
+.BI wav: file ,
+.B offline
+or
+.BR host .
+.TP
+.B \-\-appleshare \fIS\fR
+Mount an AppleShare volume (repeatable), over AFP/TCP or AppleTalk.
+.TP
+.B \-\-file\-answer \fIpath\fR
+Answer the next open or save dialog with a host path (headless runs;
+repeatable).
+.TP
+.B \-\-password \fIP\fR, \-\-brute\-force, \-\-brute\-force\-tries \fIN\fR
+As for
+.BR import ,
+for an application given inside an encrypted archive or image.
+.TP
+.B \-\-keys \fIS\fR
+Scripted input, comma separated:
+.BR wait: \fIN\fR,
+.BR at: \fIN\fR,
+.BR text: \fIabc\fR,
+.BR cmd\-x ,
+.BR return ", " tab ,
+.BR menu: \fIid\fR/\fIitem\fR,
+.BR keydown: \fIk\fR ", " keyup: \fIk\fR,
+.BR click: \fIx\fR/\fIy\fR,
+.BR drag: \fIx1\fR/\fIy1\fR/\fIx2\fR/\fIy2\fR,
+.BR snap: \fIfile.png\fR,
+and more (see the full usage).
+.TP
+.B \-\-date \fID\fR
+The machine's clock starts at
+.I D
+.RB ( YYYY-MM-DD ,
+.BR YYYY-MM-DDTHH:MM:SS ,
+or seconds since 1970), not the host's date, so a run repeats exactly.
+.TP
+.B \-\-hibernate\-at \fIK\fR
+After
+.I K
+instructions, run on to the event loop, save the program and end;
+.B \-\-then
+.I N
+goes on
+.I N
+more,
+.B \-\-snapshot\-end
+.I file
+and
+.B \-\-hibernate\-to
+.I file
+name where to save.
+.TP
+.B \-\-savepoint\-check
+A restore step
+.RB ( \-\-keys )
+compares the machine put back with its save point.
+.SH SETTINGS
+.B bluebox set \fIapp\fR|\-\-default
+remembers these settings by application file name (\fB\-\-default\fR for
+every application without its own). Run
+.B bluebox set \-\-list
+for the full list and each setting's values. They include
+.BR depth ", " cpu ", " powerpc ", " rave\-engine ", " system ", " carbonlib ,
+.BR quicktime ", " grace\-area ", " extensions ", " shared\-heap ,
+.BR translate\-documents ", " power\-mac ", " native\-dialogs ", " stdfile ,
+.BR folders ", " placed\-windows ", " fpu ", " addressing ", " timing ,
+.BR scale ", " appearance ", " highlight ", " keep\-snapshots ,
+.BR keep\-save\-points ", " appletalk ", " appletalk\-zone ", " modem\-port ,
+.BR printer\-port ", " print\-folder ", " printer ", " print\-driver ,
+.BR user\-name ", " appleshare ", " display ", " screen ", " jit ", " debugger ,
+the Internet Config settings
+.RB ( real\-name ", " email ", " home\-page ", " http\-proxy ", " socks ,
+and so on) and
+.BR passive\-ftp .
+.SH ENVIRONMENT
+.TP
+.B BLUEBOX_LIBRARY
+The library folder, overriding the default and the preferences (as
+.BR \-\-library ).
+.TP
+.B BLUEBOX_SERIALS
+A TSV file of the user's own serial numbers for
+.BR \-\-walk\-menus
+to type (default
+.IR ~/VAM/serials.tsv ).
+.TP
+.B BLUEBOX_JIT
+.B 1
+or
+.B 0
+forces the JIT on or off when neither
+.B \-\-jit
+nor
+.B \-\-no\-jit
+is given.
+.TP
+.B BLUEBOX_PACE
+.B 0
+turns off waiting for the display's refresh.
+.TP
+.B BLUEBOX_THROTTLE
+.B 0
+turns off slowing a run whose window is unseen or behind others.
+.TP
+.B BLUEBOX_IDLE_SLEEP
+.B 0
+keeps the host awake instead of letting an idle program's loop sleep.
+.TP
+.B BLUEBOX_DEBUGGER
+.BR halt " or " quiet ,
+as
+.BR \-\-debugger .
+.TP
+.B BLUEBOX_HEAPCHECK
+Check the heaps after every
+.IR n th
+Toolbox call and name the call that damaged one.
+.TP
+.B BLUEBOX_AIRPRINT_FAKE
+A JSON file of printers that stands in for Bonjour discovery.
+.TP
+.B XDG_DATA_HOME
+The base of Blue Box's data folder
+.RI ( $XDG_DATA_HOME/bluebox ,
+default
+.IR ~/.local/share/bluebox ).
+.SH FILES
+.TP
+.I ~/.local/share/bluebox
+Blue Box's data folder: preferences, snapshots, the registry of running
+programs and, unless moved, the library and disk.
+.TP
+.I ~/.local/share/bluebox/library
+The library of imported programs, themes and fonts.
+.TP
+.I ~/.local/share/bluebox/Macintosh\ HD
+The classic Mac's disk, with its System Folder.
+.TP
+.I ~/.local/share/bluebox/Preferences.json
+The default and per\-application settings.
+.TP
+.I ~/.local/share/bluebox/Hibernated
+Hibernated snapshots.
+.TP
+.I ~/.local/share/bluebox/Web
+Get Software's cookies and sign\-ins.
+.TP
+.I ~/.cache/bluebox/jit
+Cached code translations, kept between runs.
+.TP
+.I ~/.local/share/applications/local.bluebox.*.desktop
+Launchers made by
+.BR "bluebox install" .
+.SH EXAMPLES
+Run a program from an archive, picking one of several:
+.PP
+.RS 4
+.nf
+bluebox run TeachText.sit
+bluebox run Install.sit \-\-app "SimCity 2000"
+.fi
+.RE
+.PP
+Import programs into the library and list them:
+.PP
+.RS 4
+.nf
+bluebox import *.sit *.hqx
+bluebox apps
+.fi
+.RE
+.PP
+Remember a setting for one program and for all:
+.PP
+.RS 4
+.nf
+bluebox set "Star Chaos" depth 8
+bluebox set \-\-default scale 2
+.fi
+.RE
+.PP
+Make a desktop launcher, and open the shell:
+.PP
+.RS 4
+.nf
+bluebox install "Dark Castle"
+bluebox shell
+.fi
+.RE
+.PP
+A scripted headless run that saves a screenshot:
+.PP
+.RS 4
+.nf
+bluebox run TeachText \-\-headless \-\-keys "wait:40000000,snap:out.png"
+.fi
+.RE
+.SH SEE ALSO
+.BR makepkg (8),
+.BR dpkg (1),
+.BR xscreensaver (1)
+.PP
+The README installed at
+.I /usr/share/doc/bluebox/README.md
+and the full usage from
+.B bluebox
+with no command describe every command and option in detail.
+.SH BUGS
+Report compatibility problems with
+.B bluebox report \fIapp\fR \-\-submit\fR,
+which opens a prefilled issue at
+.IR https://github.com/zenwheel/bluebox .

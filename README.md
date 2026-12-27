@@ -485,7 +485,8 @@ manager; MIME types for the classic files the desktop doesn't know; Blue
 Box's icon (`bluebox.svg`, our own drawing of the parcel); tab completion
 for bash, zsh and fish (made by the package's own `bluebox completions`,
 where each distribution's shells look: bash-completion and zsh find it with
-nothing added to their startup files); and the licences.
+nothing added to their startup files); a man page (`man bluebox`); and the
+licences.
 
 ```sh
 sh scripts/linux/package.sh all              # everything below, into build/packages

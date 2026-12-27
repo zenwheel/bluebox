@@ -248,6 +248,11 @@ run_test() {
 	check "bash finds its completion" bash_finds_completion
 	check "zsh finds its completion" zsh_finds_completion
 	check "licences installed" test -d "$licences/Fonts"
+	# The man page, installed and compressed by the package system (both
+	# gzip it), found by man and rendering.
+	check "man page installed" test -f /usr/share/man/man1/bluebox.1.gz
+	check "man -w bluebox resolves" sh -c "man -w bluebox | grep -q '/man1/bluebox\.1'"
+	check "man bluebox renders" sh -c "man bluebox 2>/dev/null | grep -q BLUEBOX"
 	bluebox >"$res/usage.txt" 2>&1 || true
 	check "bluebox answers (usage)" grep -q 'bluebox run' "$res/usage.txt"
 	# The shell's window says the app ID its entry is named for (the
