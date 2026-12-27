@@ -165,6 +165,9 @@ size_t macroman_to_utf8(const uint8_t *in, size_t n, char *out, size_t outsize);
 size_t utf8_to_macroman(const char *in, uint8_t *out, size_t outsize);
 /* One MacRoman character's Unicode code point. */
 uint32_t macroman_to_unicode(uint8_t c);
+/* Two MacRoman Pascal strings in HFS catalog-key order (case-insensitive,
+ * marks kept): negative, zero or positive, like RelString. */
+int hfs_name_compare(const uint8_t *a, const uint8_t *b);
 
 /* Whole-file helpers. */
 bool read_file(const char *path, uint8_t **buf, size_t *len);

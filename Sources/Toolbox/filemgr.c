@@ -941,11 +941,17 @@ static const char *entry_name(const char *dir, const char *n)
 }
 
 /* The n-th (1-based) visible entry of a directory; dirs and files mixed, in
- * catalog order: HFS compares names without regard to case. */
+ * catalog order.  HFS keys the catalog by the Macintosh collating order of
+ * the Mac name (case-insensitive, accents beside their base letter), so we
+ * compare the names as the guest sees them, in MacRoman, not the host's
+ * UTF-8 bytes.  The host spelling breaks a tie so the order stays stable. */
 static int cmp_names(const void *a, const void *b)
 {
     const char *x = *(char *const *)a, *y = *(char *const *)b;
-    int r = strcasecmp(x, y);
+    uint8_t mx[32], my[32];
+    mx[0] = (uint8_t)host_to_mac(x, mx + 1);
+    my[0] = (uint8_t)host_to_mac(y, my + 1);
+    int r = hfs_name_compare(mx, my);
     return r ? r : strcmp(x, y);
 }
 

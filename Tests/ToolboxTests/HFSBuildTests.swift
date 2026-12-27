@@ -127,6 +127,70 @@ extension BlueBox {
             #expect(Array(image[(image.count - 1024)..<(image.count - 512)]) == mdb)
         }
 
+        /// Accented names take HFS's own catalog order (the Macintosh
+        /// collating sequence a real Mac's File Manager returns entries in):
+        /// an accented letter sorts right after its base letter, not past Z
+        /// as its plain upper-cased MacRoman byte value would put it.
+        @Test func accentedNamesSortInHFSCatalogOrder() throws {
+            // MacRoman bodies: Ä=0x80, Å=0x81, Ñ=0x84, Ü=0x86.
+            let names: [[UInt8]] = [
+                Array("Apple".utf8),
+                [0x80, 0x72, 0x67, 0x65, 0x72], // "Ärger"
+                [0x81, 0x6C, 0x61, 0x6E, 0x64], // "Åland"
+                Array("Banana".utf8),
+                Array("Noel".utf8),
+                [0x84, 0x61, 0x6E, 0x64, 0x75], // "Ñandu"
+                Array("Umlaut".utf8),
+                [0x86, 0x62, 0x65, 0x72], // "Über"
+                Array("Zebra".utf8),
+            ]
+            // names[] is already the order a real Mac keeps: A, Ä, Å, B, ...,
+            // N, Ñ, ..., U, Ü, Z.  Feed the build a scrambled order.
+            let scrambled = [8, 3, 5, 0, 7, 2, 6, 1, 4]
+            var entries = [hfs_build_entry](repeating: hfs_build_entry(), count: names.count)
+            for (i, k) in scrambled.enumerated() {
+                entries[i].cnid = UInt32(16 + i)
+                entries[i].parent = 2
+                withUnsafeMutableBytes(of: &entries[i].name) { n in
+                    n[0] = UInt8(names[k].count)
+                    for (j, c) in names[k].enumerated() { n[1 + j] = c }
+                }
+            }
+            var p = hfs_build_params()
+            withUnsafeMutableBytes(of: &p.name) { n in
+                let b = Array("Accents".utf8)
+                n[0] = UInt8(b.count)
+                for (j, c) in b.enumerated() { n[1 + j] = c }
+            }
+            p.size = 512 * 1024
+            p.create_date = 0xB000_0000
+            p.modify_date = 0xB000_0000
+            var out: UnsafeMutablePointer<UInt8>?
+            var err = [CChar](repeating: 0, count: 256)
+            try #require(hfs_build(&p, entries, entries.count, &out, &err, err.count))
+            let built = try #require(out)
+            defer { bb_free(built) }
+            var image = Array(UnsafeBufferPointer(start: built, count: 512 * 1024))
+            // Read the catalog back: HFS stores names in MacRoman, so the
+            // raw Pascal bodies come out in the leaves' order.
+            let got: [[UInt8]] = image.withUnsafeMutableBufferPointer { buf in
+                var err = [CChar](repeating: 0, count: 256)
+                guard let v = hfs_open(buf.baseAddress, buf.count, &err, err.count) else { return [] }
+                defer { hfs_close(v) }
+                var list: UnsafeMutablePointer<hfs_entry>?
+                var n = 0
+                guard hfs_list(v, &list, &n, &err, err.count), let list else { return [] }
+                defer { bb_free(list) }
+                var out: [[UInt8]] = []
+                for i in 0..<n where list[i].cnid != 2 {
+                    var e = list[i]
+                    out.append(withUnsafeBytes(of: &e.name) { Array($0[1..<(1 + Int($0[0]))]) })
+                }
+                return out
+            }
+            #expect(got == names)
+        }
+
         /// A catalog that goes on in the extents overflow file (a CD's,
         /// Bolo's): its later leaves are read from there.
         @Test func aCatalogContinuedInTheOverflowFileIsRead() throws {

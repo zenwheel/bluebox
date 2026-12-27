@@ -430,17 +430,6 @@ int16_t drivevol_eject(int16_t drive)
 
 /* ---- Writing back ---- */
 
-static int catalog_compare(const uint8_t *a, const uint8_t *b)
-{
-    int n = a[0] < b[0] ? a[0] : b[0];
-    for (int i = 1; i <= n; i++) {
-        int x = mac_char_key(a[i], false, false), y = mac_char_key(b[i], false, false);
-        if (x != y)
-            return x - y;
-    }
-    return a[0] - b[0];
-}
-
 typedef struct {
     hfs_build_entry *list;
     mac_file *files;
@@ -553,7 +542,7 @@ int16_t drivevol_write_back(int16_t vref)
     hfs_build_params p = {
         .size = (uint32_t)d->len, .block_size = d->info.block_size, .create_date = d->info.create_date,
         .modify_date = mac_now(), .backup_date = d->info.backup_date, .write_count = d->info.write_count + 1,
-        .attributes = d->info.attributes, .compare = catalog_compare,
+        .attributes = d->info.attributes, .compare = hfs_name_compare,
     };
     memcpy(p.name, d->name, (size_t)d->name[0] + 1);
     memcpy(p.finder_info, d->info.finder_info, 32);

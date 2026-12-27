@@ -17,23 +17,12 @@
 #include <string.h>
 
 #include "diskimage.h"
+#include "forks.h"
 
 enum { SECTOR = 512, NODE = 512, CAT_KEYLEN = 37, XT_KEYLEN = 7 };
 
 static void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
 static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
-
-static int ascii_compare(const uint8_t *a, const uint8_t *b)
-{
-    int n = a[0] < b[0] ? a[0] : b[0];
-    for (int i = 1; i <= n; i++) {
-        int x = a[i] >= 'a' && a[i] <= 'z' ? a[i] - 32 : a[i];
-        int y = b[i] >= 'a' && b[i] <= 'z' ? b[i] - 32 : b[i];
-        if (x != y)
-            return x - y;
-    }
-    return a[0] - b[0];
-}
 
 /* A catalog record: its key (parent ID, name) and its data. */
 typedef struct {
@@ -318,7 +307,7 @@ bool hfs_build(const hfs_build_params *p, const hfs_build_entry *entries, size_t
             }
         }
     }
-    sort_compare = p->compare ? p->compare : ascii_compare;
+    sort_compare = p->compare ? p->compare : hfs_name_compare;
     qsort(recs, nrec, sizeof *recs, record_order);
 
     /* The catalog file. */

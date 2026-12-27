@@ -220,7 +220,7 @@ typedef struct {
     uint16_t attributes;     /* the locked bits kept; "unmounted cleanly" is set */
     uint8_t finder_info[32];
     /* Catalog order of two names (Pascal strings): HFS's, without regard
-     * to case.  NULL compares ASCII letters without case. */
+     * to case.  NULL uses hfs_name_compare (the Macintosh collating order). */
     int (*compare)(const uint8_t *a, const uint8_t *b);
 } hfs_build_params;
 
