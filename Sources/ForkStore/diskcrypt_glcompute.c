@@ -145,6 +145,14 @@ static void setup(void)
     context = eglCreateContext(display, config, EGL_NO_CONTEXT, attrs);
     if (context == EGL_NO_CONTEXT || !eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context))
         return;
+    /* A software rasterizer (Mesa's llvmpipe and kin) advertises compute
+     * shaders but runs on the CPU, so it is no faster than the CPU key
+     * search, and has given wrong results here (llvmpipe on arm64): leave
+     * such a "GPU" to the CPU path, which is correct and already tested. */
+    const char *renderer = (const char *)glGetString(GL_RENDERER);
+    if (renderer && (strstr(renderer, "llvmpipe") || strstr(renderer, "softpipe") || strstr(renderer, "swrast") ||
+                     strstr(renderer, "SWR") || strstr(renderer, "Software Rasterizer")))
+        return;
     GLint major = 0, minor = 0;
     glGetIntegerv(GL_MAJOR_VERSION, &major);
     glGetIntegerv(GL_MINOR_VERSION, &minor);

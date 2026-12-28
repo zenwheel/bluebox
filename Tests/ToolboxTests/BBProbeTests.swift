@@ -29,8 +29,8 @@ extension BlueBox {
             let app = dir.appendingPathComponent(name)
             try FileManager.default.copyItem(at: data, to: app)
             try FileManager.default.copyItem(at: sidecar, to: dir.appendingPathComponent("._" + name))
-            FileManager.default.createFile(atPath: dir.appendingPathComponent("AutoShutDown").path,
-                                           contents: Data())
+            _ = FileManager.default.createFile(atPath: dir.appendingPathComponent("AutoShutDown").path,
+                                               contents: Data())
             bootMachine()
             machine_set_file_handler(nil, nil)
             var err = [CChar](repeating: 0, count: 256)

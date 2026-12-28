@@ -212,6 +212,11 @@ build_arch() {
 	# The AUR's files: the PKGBUILD with this version and the tarball's sum
 	# (and .SRCINFO, made from it in the container).
 	mkdir -p "$out/aur/bluebox" "$out/arch/$pkgarch"
+	# makepkg will not run as root, so inside.sh builds as the image's
+	# unprivileged `builder`, whose uid need not be the host uid that owns
+	# /out (on a CI runner it is not): let it write the package, the
+	# .SRCINFO and (when signing) the keyring back here.
+	chmod 0777 "$out/aur/bluebox" "$out/arch" "$out/arch/$pkgarch"
 	sum=$(shasum -a 256 "$tarball" 2>/dev/null || sha256sum "$tarball")
 	sum=${sum%% *}
 	# (written aside and renamed: the other architecture's build may be
