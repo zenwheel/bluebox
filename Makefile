@@ -20,13 +20,20 @@
 #               3, about 3.5 GB of Docker's memory; each compiles 4 files at
 #               once, BLUEBOX_LINUX_JOBS), each into its own log in
 #               build/packages/logs
+#   make probe  build the classic-Mac oracle probe apps with Retro68
+#               (Tests/Probes/{,PPC/}build.sh): BBProbe.bin (68k) for the
+#               SE/30, and PPCBBProbe.bin and PPCTextColor.bin (PowerPC) for
+#               the PowerBook G4, the 603e and SheepShaver.  RETRO68 is the
+#               Retro68 build dir (default ../classic-oracle/Retro68-build).
+#               The .bin files (MacBinary) land in .cache/{probes,ppc-probes};
+#               copy them to the machines and run them (Oracle/README.md)
 #   make publish-packages [SITE=folder]
 #               copy what make packages built (the source tarball, apt/ and
 #               arch/) into the site's folder for www.zenwheel.com/software/
 #               bluebox (default ~/Developer/zenwheel-site/static/software/
 #               bluebox); then deploy the site.  The repository must be signed.
 
-.PHONY: all test clean release packages publish-packages
+.PHONY: all test clean release packages publish-packages probe
 
 SUITES = noble resolute stonking trixie
 ARCH = arm64 amd64
@@ -40,6 +47,10 @@ SITE = $(HOME)/Developer/zenwheel-site/static/software/bluebox
 
 all:
 	sh scripts/make-app.sh
+
+probe:
+	sh Tests/Probes/build.sh BBProbe_APPL
+	sh Tests/Probes/PPC/build.sh PPCBBProbe_APPL PPCTextColor_APPL
 
 test:
 	swift test
