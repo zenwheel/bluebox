@@ -22,6 +22,17 @@ extension BlueBox {
             launchTestApp()
         }
 
+        /// The same with the grace-area trap on (BLUEBOX_HEAPWATCH_GRACE_TRAP),
+        /// which turns the watch on by itself.
+        func watchingGraceTrap(_ body: () -> Void) {
+            machine_set_heap_grace_trap(1)
+            launchTestApp()
+            _ = initToolbox()
+            body()
+            machine_set_heap_grace_trap(-1)
+            launchTestApp()
+        }
+
         /// 68k code storing a long at `at`, then another store (the first
         /// is judged at the next), then looping.
         func overrun68k(at: UInt32, jit: Bool) -> String {
@@ -59,6 +70,22 @@ extension BlueBox {
                 #expect(mm_block_end(p) - (p + 16) >= 4)
                 let reason = overrun68k(at: p + 16, jit: false)
                 #expect(!reason.contains("heap damaged"), "\(reason)")
+            }
+        }
+
+        /// With the grace-area trap on, that same store into a block's tail
+        /// stops at the instruction, named as an overrun into the grace area.
+        @Test func aStoreIntoABlocksGraceAreaStopsWhenTrapping() {
+            watchingGraceTrap {
+                let p = tb_NewPtr(16, false, false)
+                _ = tb_NewPtr(20, false, false)
+                #expect(mm_block_end(p) - (p + 16) >= 4)
+                let saved = rd32(p + 16)
+                let reason = overrun68k(at: p + 16, jit: false)
+                #expect(reason.hasPrefix("heap damaged at \(hex(p + 16)) by 68k code at"), "\(reason)")
+                #expect(reason.contains("grace area"), "\(reason)")
+                wr32(p + 16, saved)
+                #expect(mm_check_zone(rd32(UInt32(LM_ApplZone))))
             }
         }
 

@@ -1402,6 +1402,12 @@ uint64_t mm_heap_check_walked(void);
  * instruction, naming the block overrun.  1 on, 0 off, -1 as
  * BLUEBOX_HEAPWATCH says (the default); taken at the next boot. */
 void machine_set_heap_watch(int on);
+/* With the heap watch, a store that overruns a block into its grace area
+ * (memmgr.c's hidden tail bytes) halts the run at the instruction too,
+ * rather than being logged and let go; it turns the watch on by itself.
+ * 1 on, 0 off, -1 as BLUEBOX_HEAPWATCH_GRACE_TRAP says (the default);
+ * taken at the next boot.  A debugging aid for finding buffer overruns. */
+void machine_set_heap_grace_trap(int on);
 /* Grace areas (memmgr.c): the hidden bytes every block made or resized
  * gets after its data, so a program's small overruns don't reach the
  * next block's header (-1: the default, 16; at most 128).  chosen: the

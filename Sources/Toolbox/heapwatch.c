@@ -7,6 +7,12 @@
  * a block (its size correction: the grace area and the rounding) are
  * logged, naming the block, and go on.
  *
+ * BLUEBOX_HEAPWATCH_GRACE_TRAP=1 (or machine_set_heap_grace_trap) stops
+ * those too, at the instruction: a buffer overrun caught where a program
+ * wrote past its block into the grace area, rather than left to the heap
+ * check to find later (or, were the grace area too small, to corrupt the
+ * next block's header).  It turns the watch on by itself.
+ *
  * The Memory Manager marks the words it keeps that structure in, a bit
  * each (a 4-byte word; headers, master pointers and the fields watched are
  * all whole words), as it writes headers (memmgr.c's b_set and the moves
@@ -40,6 +46,7 @@
 #include "tb_internal.h"
 
 BB_HOST bool g_heapwatch;
+BB_HOST static bool grace_trap; /* BLUEBOX_HEAPWATCH_GRACE_TRAP: a write into a block's grace area stops too */
 BB_HOST static uint8_t *bits; /* a bit a guest word */
 BB_HOST static uint32_t gen;  /* the heaps' shape changed: the lookups below are stale */
 
@@ -243,10 +250,13 @@ static void judge(void)
         }
         break;
     case MMW_TAIL:
-        if (tails_logged++ < 20) {
+        mm_watch_name_block(h->block, blk, sizeof blk);
+        if (grace_trap) {
+            snprintf(brief, sizeof brief, "%u bytes past the end of %s, into its grace area", past(h->prev_end), blk);
+            stop(brief, "a buffer overrun");
+        } else if (tails_logged++ < 20) {
             char ins[256];
             instruction(pend.ppc, pend.pc, ins, sizeof ins);
-            mm_watch_name_block(h->block, blk, sizeof blk);
             log_printf("heapwatch: %s wrote %u bytes at %08X, %u bytes past the end of %s (into its unused tail: "
                        "no harm done)\n",
                        ins, pend.len, pend.a, past(h->prev_end), blk);
@@ -424,10 +434,14 @@ static void host_judge(int i)
         break;
     case MMW_TAIL:
         mm_watch_name_block(h->block, blk, sizeof blk);
-        if (tails_logged++ < 40)
-            log_printf("heapwatch: Blue Box's %s wrote at %08X, %u bytes past the end of %s (its unused tail) [%s]\n",
-                       host[i].call[0] ? host[i].call : "code", w, w - h->prev_end, blk, where);
-        return;
+        if (!grace_trap) {
+            if (tails_logged++ < 40)
+                log_printf("heapwatch: Blue Box's %s wrote at %08X, %u bytes past the end of %s (its unused tail) [%s]\n",
+                           host[i].call[0] ? host[i].call : "code", w, w - h->prev_end, blk, where);
+            return;
+        }
+        snprintf(what, sizeof what, "%u bytes past the end of %s (into its grace area)", w - h->prev_end, blk);
+        break;
     default:
         return;
     }
@@ -482,14 +496,20 @@ static bool fresh_bits(void)
     return bits != NULL;
 }
 
-BB_HOST static int asked = -1; /* machine_set_heap_watch's; -1: the environment's */
+BB_HOST static int asked = -1;      /* machine_set_heap_watch's; -1: the environment's */
+BB_HOST static int asked_trap = -1; /* machine_set_heap_grace_trap's; -1: the environment's */
 void machine_set_heap_watch(int on) { asked = on; }
+void machine_set_heap_grace_trap(int on) { asked_trap = on; }
 
 /* machine_boot, before the heaps are made. */
 void heapwatch_reset(void)
 {
     const char *e = getenv("BLUEBOX_HEAPWATCH");
+    const char *et = getenv("BLUEBOX_HEAPWATCH_GRACE_TRAP");
     g_heapwatch = asked >= 0 ? asked > 0 : e && *e && strcmp(e, "0");
+    grace_trap = asked_trap >= 0 ? asked_trap > 0 : et && *et && strcmp(et, "0");
+    if (grace_trap)
+        g_heapwatch = true; /* the trap needs the watch to see the write */
     g_jit_store_pcs = g_heapwatch;
     mm_call_checks_changed();
     pend.len = 0;
